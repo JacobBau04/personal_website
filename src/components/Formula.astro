@@ -1,0 +1,19 @@
+---
+// A LaTeX formula rendered with KaTeX at build time (no JavaScript in the browser).
+// In an .mdx file, pass the formula as a raw string so backslashes and braces stay as they are:
+//   <Formula display tex={String.raw`\dot v = z + b`} />
+import katex from 'katex';
+import 'katex/dist/katex.min.css';
+
+type Props = {
+    /** The formula, in LaTeX */
+    tex: string;
+    /** true: a centered block of its own; false: inline in the text */
+    display?: boolean;
+};
+
+const { tex, display = false } = Astro.props;
+const html = katex.renderToString(tex, { displayMode: display, throwOnError: true, output: 'html' });
+---
+
+{display ? <div class="not-prose my-6 overflow-x-auto overflow-y-hidden py-1 text-base sm:text-lg" set:html={html} /> : <span set:html={html} />}

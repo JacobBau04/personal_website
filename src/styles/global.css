@@ -12,12 +12,15 @@
     --bg-main: #f2f1ec;
     --bg-muted: #eae9e1;
     --border-main: #171717;
+    /* Background of the group boxes (Sensors, State estimation, ...) in the project diagrams */
+    --diagram-group: #dbe7f3;
 }
 html.dark {
     --text-main: #f2f1ec;
     --bg-main: #171717;
     --bg-muted: #242424;
     --border-main: #f2f1ec;
+    --diagram-group: #1c2836;
 }
 
 /* Cyan */

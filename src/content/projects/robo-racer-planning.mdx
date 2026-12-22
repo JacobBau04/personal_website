@@ -1,0 +1,139 @@
+---
+title: 'RoboRacer: Planning'
+description: Minimum-curvature racelines from the map and the car's measured limits, fast enough to remake between runs, and detours around obstacles
+# Unlisted: reached from the RoboRacer page, not shown in the project lists
+unlisted: true
+publishDate: 'Dec 20 2026'
+period: 'Aug 2026 – Dec 2026'
+image:
+  src: '../../assets/projects/robo-racer/race-thumbnail.jpg'
+  alt: The RoboRacer car during a race run
+organization: 'University of Pennsylvania (Autonomous Car Racing, F1TENTH)'
+tools: ['Python', 'cvxpy', 'OSQP', 'NumPy', 'SciPy', 'SLAM']
+links:
+  - text: Raceline optimizer (GitHub)
+    href: 'https://github.com/JacobBau04/min_curv_raceline'
+---
+
+import Diagram from '../../components/Diagram.astro';
+import Formula from '../../components/Formula.astro';
+import RoboRacerNav from '../../components/RoboRacerNav.astro';
+import planning from '../../assets/projects/robo-racer/diagrams-final/diagram-planning.svg?raw';
+
+<RoboRacerNav current="planning" />
+
+## What It Has to Do
+
+The **raceline** is the path and speed profile the car aims for around the track. It is computed before each run, from the track's map and the car's limits, and the planner follows it, leaving it only to get around other cars. A good raceline is fast. A raceline the car can't actually drive, because it asks for more grip or braking than the car has, is worse than a slow one: the car arrives at corners too fast.
+
+Every raceline the car drove in the final race came from my optimizer, [min_curv_raceline](https://github.com/JacobBau04/min_curv_raceline).
+
+<Figure src="robo-racer/raceline-optimizer-ui.png" alt="Browser UI of the raceline optimizer: the final-race track with the raceline colored by speed, the parameters on the right and the speed profile below" caption="The optimizer's browser UI on the final-race track. The line is colored by speed, from 1.7 m/s (red) to 5.4 m/s (blue). The thin teal lines bound where the car's center may go. Below: speed and acceleration along the lap." />
+
+## Why Minimum Curvature
+
+In a corner, the tires have to supply the sideways acceleration <Formula tex={String.raw`a_y = v^2 \kappa`} />, where <Formula tex={String.raw`\kappa`} /> is the path's curvature (one over the turning radius), and grip caps that at <Formula tex={String.raw`\mu g`} />:
+
+<Formula display tex={String.raw`v^2\,|\kappa| \;\le\; \mu g \qquad\Longrightarrow\qquad v_{\max} = \sqrt{\frac{\mu g}{|\kappa|}}`} />
+
+Halving the curvature raises the cornering speed by about 41%. Where corners limit the lap time, the path that curves least is close to the fastest. The car's steering lock adds a hard limit, from the kinematic bicycle model with wheelbase <Formula tex={String.raw`L`} />:
+
+<Formula display tex={String.raw`|\kappa| \;\le\; \kappa_{\max} = \frac{\tan \delta_{\max}}{L}`} />
+
+so every line the optimizer makes can actually be steered. A gentler line also keeps the tires nearer the range where the planner's tire model was fitted.
+
+## How It Works
+
+<Diagram svg={planning} alt="Raceline optimizer. The SLAM map gives a centerline (side openings closed, specks removed, a point every 0.3 m) and the distance to the nearest wall in every direction, which gives bounds of half the car's width plus a margin. With the steering limit from the measured limits, a convex QP finds the minimum-curvature path, re-solved until it settles. If the line comes too close to a wall anywhere, the bounds are tightened and the QP solved again. Otherwise a speed profile is computed from the cornering limit, then acceleration and braking passes, using the measured limits. The raceline, with path, speed, acceleration and predicted lap time, goes to the MPPI planner." caption="The optimizer, from the map to a raceline the planner can follow." />
+
+**1. Centerline.** Made from the SLAM map (the map the car built of the track with its LiDAR), with side openings closed and noise specks removed, then smoothed and resampled every 0.3 m.
+
+**2. The path as offsets.** Each centerline point <Formula tex={String.raw`p_i`} /> may move sideways along its normal <Formula tex={String.raw`n_i`} />, so the raceline is
+
+<Formula display tex={String.raw`r_i = p_i + \alpha_i\, n_i`} />
+
+with one unknown <Formula tex={String.raw`\alpha_i`} /> per point. **Bounds** on each <Formula tex={String.raw`\alpha_i`} /> come from a distance transform of the map, which gives the distance from any point to the nearest wall in *any* direction, not just sideways. Every point keeps half the car's width plus a safety margin (0.40 m on race day) from every wall.
+
+**3. The QP.** A closed cubic spline through the points gives the curvature
+
+<Formula display tex={String.raw`\kappa = \frac{x'y'' - y'x''}{\left(x'^2 + y'^2\right)^{3/2}}`} />
+
+With the tangents (<Formula tex={String.raw`x'`} />, <Formula tex={String.raw`y'`} /> and the denominator) frozen at the current offsets, only <Formula tex={String.raw`x''`} /> and <Formula tex={String.raw`y''`} /> change with <Formula tex={String.raw`\alpha`} />, and they are linear in it. So the curvature is linear in the offsets, <Formula tex={String.raw`\kappa \approx c + G\alpha`} />, and the problem becomes a **convex quadratic program**:
+
+<Formula display tex={String.raw`\min_{\alpha}\; \lVert c + G\alpha \rVert^2 \quad \text{s.t.} \quad \alpha_{\text{lo}} \le \alpha \le \alpha_{\text{hi}}, \qquad |c + G\alpha| \le \kappa_{\max}`} />
+
+A convex problem has a single best answer, and the solver (cvxpy with OSQP) finds it reliably. The tangents are then frozen again at the new offsets and the QP solved again, until no offset changes by more than 5 mm. Finally the spline is checked against the map at every output point; where it comes too close to a wall, the bounds there are tightened and the QP solved again.
+
+**4. Speed.** First the cornering cap from above, at every point. Then a forward pass applies the acceleration limit, inside the *friction ellipse* (turning and speeding up share the same grip), and a backward pass does the same with the braking limit:
+
+<Formula display tex={String.raw`a_{x,i} = a_{x,\max}\sqrt{1 - \left(\frac{v_i^2\,|\kappa_i|}{a_{y,\max}}\right)^2}, \qquad v_{i+1} \le \sqrt{v_i^2 + 2\,a_{x,i}\,l_i}`} />
+
+where <Formula tex={String.raw`l_i`} /> is the distance to the next point. Capped at the top speed, this gives the speed, the acceleration and the predicted lap time, <Formula tex={String.raw`T = \sum_i 2 l_i / (v_i + v_{i+1})`} />.
+
+**Features**
+
+- One line takes about 30 s on a laptop and 55 s on the car's Jetson.
+- A browser UI: presets, charts of speed, curvature against the steering limit and wall clearance, overlays of saved lines, a new centerline from a map, and copying a finished line into the race code.
+- Every raceline file records the settings that made it and its predicted lap time, and its name encodes them: `race3_final_s36_m40_mu32_v52_b20` means steering 0.36 rad, 0.40 m margin, μ 0.32, 5.2 m/s top speed, 2.0 m/s² braking.
+- Output in the formats of the MPPI planner, the TUM optimizer, and our earlier MPC and pure-pursuit controllers.
+
+Next to it sits Simon's Raceline Studio, a web raceline editor that can push a line live to a running planner.
+
+## The Car's Measured Limits
+
+The speed profile is only as good as the limits it is given, and the simulator's defaults describe a different car. So I measured ours, and measured again after every hardware change:
+
+| | Value | How |
+|---|---|---|
+| Grip (friction coefficient) | μ ≥ 0.40 | 3.96–4.17 m/s² held sideways for 0.5 s; wheel speed × gyro and the accelerometer agree. Circle tests gave μ ≥ 0.39 and were ended by the room, not the tires |
+| Acceleration | 3.2 → 3.99 → 4.71 m/s² | as the motor controller's speed ramp was raised step by step |
+| Braking from 4 m/s | about 2.4–2.5 m | wheel speed says 2.21 m, but the tires slip 12–15% (wheel speed against the IMU) |
+| Top speed | 6.20 m/s peak at a 6.0 m/s command | still accelerating when the room ran out |
+| Steering | real angle = 1.03 × command + 0.003 rad | automated circle-arc runs; left limit about 0.38 rad, right about 0.46 rad |
+
+The race-day lines used μ = 0.32–0.35 and a steering limit of 0.36 rad, below what was measured.
+
+## Problems It Solved
+
+- **Walls in every direction.** Bounds measured only sideways from the centerline missed walls at hairpins and at the ends of walls. With bounds from the distance transform, the closest approach on the simulator track went from 0.29 to 0.40 m.
+- **Imperfect SLAM maps.** Side openings and noise specks are removed in a copy of the map used only for the bounds, and a wall that had wrapped around the image edge was fixed before any line was made from that map.
+- **A braking-limited track.** The car reached the final-race track's hairpin 1.0–1.15 m/s too fast: the line assumed 2.7–3.0 m/s² of braking, and the car managed about 1.5. Regenerating the same path with 2.0 m/s² of braking took less than a minute. The car then lapped in 20.36 s against 20.53 s predicted; at 3 m/s it lapped in 23.54 s against 23.72 s predicted.
+- **Speed in measured steps.** On race day the lines went from 3.0 to 5.4 m/s top speed and from 3.0 to 2.0 m/s² braking, one measured change per run. The best lap, 19.84 s on the 66 m track, was on the 5.2 m/s line.
+
+## Why Not Minimum Time
+
+A minimum-time optimizer picks the path and the speed together under a full vehicle model, so it can beat minimum curvature where the car is limited by acceleration or braking rather than grip, as ours was. Compared with the same settings:
+
+<div class="[&_td:not(:last-child)]:border-r [&_td:not(:last-child)]:border-main [&_th:not(:last-child)]:border-r [&_th:not(:last-child)]:border-main">
+
+| | Minimum curvature | Minimum time |
+|---|---|---|
+| Mean solve time (when it solves at all) | 32 s | about 10 min |
+| Solve rate | 100% | about 75% |
+| Faster than minimum curvature (measured, same settings) | — | 1–2% |
+
+</div>
+
+On race day we raced every 7–10 minutes and changed the wall margin, grip, braking and top speed between races. A minimum-time line takes about as long as that whole gap and fails a quarter of the time, so a line that solves every time in about half a minute was worth more than 1–2% of lap time.
+
+## Checkpoint 2: Detours Around Obstacles
+
+At checkpoint 2, boxes were placed on the track and moved every lap, so the car had to plan around them on the fly. I reworked the detour planner in simulation, then deployed and tuned it on the real car:
+
+- **Candidates.** For each obstacle the [detector](/projects/robo-racer-perception/#checkpoint-2-obstacle-detection) confirms, the planner tries smooth swerves (quintic curves that leave and rejoin the raceline), and a corridor QP when none of them fits.
+- **Checks.** Each candidate is checked against the obstacle margin, the steering limit and the clearance from the walls, and the fastest one that passes wins.
+- **Fallbacks.** When the gap is small, it falls back from normal to tight, then crawl, and stops only as a last resort.
+- **Following it.** The detour is spliced into the raceline, and the MPC follows it like any other reference.
+- **Tested before the car:** 16 unit tests, an offline drive-by with synthetic scans (41 boxes, 0 hits), and simulator batches with random obstacle layouts.
+
+On the real car, the best run drove 11 laps with obstacles without a human taking over, 10 of them at 11.85–12.1 s. The fastest lap with obstacles was 10.96 s.
+
+<Figure src="robo-racer/avoidance-lap.png" alt="Map of one lap: the car leaves the raceline to pass the obstacle boxes and then returns to it, with the MPC's planned path drawn in orange" caption="One lap with obstacles on the real car: it leaves the raceline to pass each box, then rejoins it. Orange segments show the path the MPC planned 0.8 s ahead, drawn every 0.5 s." width={640} />
+
+<Figure src="robo-racer/race-line-speed.png" alt="The checkpoint-2 raceline colored by speed" caption="The checkpoint-2 raceline. It slows to about 1.7 m/s for the hairpins and reaches 3.3 m/s on the straights." width={640} />
+
+## What's Next
+
+**A minimum-time raceline fast enough for race day.** Minimum time gains most where the car is limited by acceleration or braking rather than grip, as on our track. The plan is to start from an open-source minimum-time optimizer (TUM's global race trajectory optimization) and make it fast enough to rerun between runs. It needs measurements we don't have yet: the car's mass and center-of-gravity height (a tilt test), the yaw inertia separately from the tire stiffnesses, the full friction circle, and the power and braking limits at speed. The race-day logs can't show these, because the planner never asked the car for them.
+
+<RoboRacerNav current="planning" />

@@ -1,0 +1,13 @@
+%% One MPPI planning cycle, top to bottom so it fits a phone
+flowchart TB
+  S[State estimate<br/>pose, speed, yaw rate] --> D[Predict through the delay<br/>replay the commands already sent]
+  D --> SA[Sample 4,096 control sequences<br/>around the previous plan]
+  SA --> RO[Roll out each one 2 s ahead<br/>on the GPU with a model of the car]
+  REF[Raceline] --> SC
+  MAP[Distance to the walls] --> SC
+  OPP[Opponent predictions] --> SC
+  RO --> SC[Score each rollout<br/>raceline, speed, walls, opponents, smoothness]
+  SC --> W[Weight by score<br/>temperature set so about 50 samples count]
+  W --> AV[Weighted average = the new plan]
+  AV -->|first step| CMD[Steering + speed command<br/>to the motor controller]
+  AV -.->|shifted one step: next cycle's starting point| SA

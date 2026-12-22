@@ -1,0 +1,9 @@
+%% Opponent perception, top to bottom so it fits a phone
+flowchart TB
+  L[LiDAR scan] --> T[Place every point on the map<br/>using the car's pose]
+  T --> W[Drop points that hit a known wall]
+  W --> CL[Group nearby points into clusters]
+  CL --> F[Keep car-sized clusters<br/>near the raceline]
+  F --> TR[Track up to 3 cars<br/>match each cluster to a predicted position]
+  TR -->|confirmed cars:<br/>position + speed along the track| PRD[Predict each car 2 s ahead<br/>along the raceline at its measured speed;<br/>parked objects stay put]
+  PRD --> M[MPPI opponent cost<br/>a bubble around each car,<br/>compared at the same moment]

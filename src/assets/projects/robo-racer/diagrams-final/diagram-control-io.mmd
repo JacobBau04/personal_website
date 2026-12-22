@@ -1,0 +1,8 @@
+%% The MPPI controller's inputs and outputs (control page, under "What It Has to Do")
+flowchart LR
+  S["Full state estimate"] --> M["MPPI controller"]
+  R["Raceline"] --> M
+  P["Map"] --> M
+  O["Opponent trajectory estimate"] --> M
+  M --> A["Steering angle"]
+  M --> V["Velocity command"]

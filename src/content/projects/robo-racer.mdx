@@ -1,10 +1,9 @@
 ---
-# TODO: confirm the title (taken from your content folder name)
 title: 'RoboRacer'
-description: Autonomous Tenth-Scale Race Car Competition
+description: An autonomous 1/10-scale race car that races other cars head to head, planning with thousands of sampled trajectories on its GPU
 # Used for ordering; the details row shows the period below
 publishDate: 'Oct 09 2026'
-period: 'Aug 2026 – Present'
+period: 'Aug 2026 – Dec 2026'
 isFeatured: true
 # Position within the Featured section (1 = first)
 order: 1
@@ -12,287 +11,206 @@ image:
   src: '../../assets/projects/robo-racer/race-thumbnail.jpg'
   alt: The RoboRacer car during a race run
 organization: 'University of Pennsylvania (Autonomous Car Racing, F1TENTH)'
-role: 'Controls & Perception Lead'
-team: 'With Kevin Huang'
-tools: ['ROS 2', 'Python', 'Model predictive control (MPC)', 'Particle filter', 'SLAM', 'NVIDIA Jetson', '2D LiDAR']
-# TODO: uncomment once the code is on GitHub
-# links:
-#   - text: Code and tuning log (GitHub)
-#     href: 'https://github.com/...'
+role: 'Controls, State Estimation, & Perception Lead'
+team: 'With Simon Higgins'
+tools: ['ROS 2', 'Python', 'C++', 'JAX', 'CUDA', 'PyTorch', 'MPPI', 'Model predictive control (MPC)', 'Extended Kalman filter', 'Particle filter', 'SLAM', 'Convex optimization (cvxpy, OSQP)', 'NVIDIA Jetson', '2D LiDAR']
+links:
+  - text: Code (GitHub)
+    href: 'https://github.com/JacobBau04/RoboRacer'
+  - text: Raceline optimizer (GitHub)
+    href: 'https://github.com/JacobBau04/min_curv_raceline'
 ---
 
+import Button from '../../components/Button.astro';
 import Diagram from '../../components/Diagram.astro';
-import d0 from '../../assets/projects/robo-racer/diagrams/d0-system.svg?raw';
-import d1 from '../../assets/projects/robo-racer/diagrams/d1-estimation.svg?raw';
-import d2 from '../../assets/projects/robo-racer/diagrams/d2-control.svg?raw';
-import d3 from '../../assets/projects/robo-racer/diagrams/d3-raceline.svg?raw';
-import d4a from '../../assets/projects/robo-racer/diagrams/d4a-hardware.svg?raw';
-import d4b from '../../assets/projects/robo-racer/diagrams/d4b-dev-loop.svg?raw';
+import overview from '../../assets/projects/robo-racer/diagrams-final/diagram-overview.svg?raw';
 
-<Video src="/videos/robo-racer/race-2.mp4" poster="/videos/robo-racer/race-2.jpg" caption="Race 2 on the real car. The suitcases are obstacles." width={400} />
-
-<Video src="/videos/robo-racer/race-2-obstacles-sim.mp4" poster="/videos/robo-racer/race-2-obstacles-sim.jpg" caption="Race 2 simulation: obstacle detection and avoidance" />
-
-<Video src="/videos/robo-racer/race-2-mpc-sim.mp4" poster="/videos/robo-racer/race-2-mpc-sim.jpg" caption="Race 2 simulation: MPC controller with dynamic bicycle model (real time, not sped up)" />
+<Video src="/videos/robo-racer/final-race-overtake-1.mp4" poster="/videos/robo-racer/final-race-overtake-1.jpg" caption="An overtake in the final race. Our car has the green tail." width={320} />
 
 <div class="not-prose border-main my-10 grid grid-cols-2 gap-6 border-y border-dashed py-6 sm:grid-cols-4">
     <div>
         <p class="font-serif text-3xl">4th of 14</p>
-        <p class="mt-1 text-sm">teams in the obstacle race</p>
+        <p class="mt-1 text-sm">teams overall in the class</p>
     </div>
     <div>
-        <p class="font-serif text-3xl">4.2 cm</p>
-        <p class="mt-1 text-sm">average distance from the race line on the real car (was 21.6 cm)</p>
+        <p class="font-serif text-3xl">4,096</p>
+        <p class="mt-1 text-sm">sampled trajectories per plan, scored in 32 ms on the car's GPU</p>
     </div>
     <div>
-        <p class="font-serif text-3xl">11 laps</p>
-        <p class="mt-1 text-sm">in a row with obstacles and no human takeover</p>
+        <p class="font-serif text-3xl">19.84 s</p>
+        <p class="mt-1 text-sm">best lap on the 66 m final-race track, after raising top speed step by step from 3 to 5.2 m/s</p>
     </div>
     <div>
-        <p class="font-serif text-3xl">8.31 s</p>
-        <p class="mt-1 text-sm">best simulator lap (was 18.76 s)</p>
+        <p class="font-serif text-3xl">77%</p>
+        <p class="mt-1 text-sm">less heading error in corners with the state estimator I built, compared with its first version</p>
     </div>
 </div>
 
 ## Overview
 
-An autonomous 1/10-scale race car built in the Autonomous Car Racing (F1TENTH) course at the University of Pennsylvania. In Race 2, obstacles were moved around the track every lap and teams were ranked by average lap time. We finished **4th of 14 teams**.
+An autonomous 1/10-scale race car, built in the Autonomous Car Racing course (ESE 6150, F1TENTH / RoboRacer) at the University of Pennsylvania in fall 2026. The course tested each team's car at two checkpoints, and the season ended with a final race in which the cars raced each other on the same track. We finished **4th of 14 teams overall**.
 
-**My role:** controls and perception lead. I wrote the race-day software (the MPC controller, race line generator, localization setup, and the testing and analysis tools) and did the tuning during the race. My teammate Kevin Huang did the motor controller's initial calibration, which I then tuned further, and wrote the first version of the obstacle avoidance, which I reworked heavily for the real car.
+Over the season the car went from following a line (checkpoint 1) to driving around obstacles that were moved every lap (checkpoint 2) to racing and passing other cars (the final race). In the final race it planned with **MPPI**: about 12 times a second it tried out 4,096 possible futures on the car's GPU and drove their weighted average, with the best ones weighted most.
 
-<Figure src="robo-racer/full-racecar.png" caption="The car: NVIDIA Jetson Orin Nano computer, SICK 2D LiDAR, and VESC motor controller" />
+**My role.** I brought the software up on the real car and tuned it there. I built the state estimator (including a neural network that learns what its physics model misses), the raceline optimizer and the checkpoint-2 controller, and reworked the obstacle avoidance for the real car. I moved the final-race planner to the GPU, measured the car's limits, and wrote the recording and analysis tools we used to track down each problem. My teammate **Simon Higgins** wrote the original MPPI planner and the opponent detector, which I then took onto the real car and fixed there.
 
-## How It Works
+## How the Car Works
 
-<div class="not-prose my-8 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
-    <div class="border-main rounded-sm border border-dashed p-3">
-        <p class="font-medium">1. LiDAR</p>
-        <p class="mt-1">Scans the track 15 times a second</p>
-    </div>
-    <div class="border-main rounded-sm border border-dashed p-3">
-        <p class="font-medium">2. Particle filter</p>
-        <p class="mt-1">Works out where the car is on the map</p>
-    </div>
-    <div class="border-main rounded-sm border border-dashed p-3">
-        <p class="font-medium">3. Obstacle detection</p>
-        <p class="mt-1">Finds objects on the track that aren't walls</p>
-    </div>
-    <div class="border-main rounded-sm border border-dashed p-3">
-        <p class="font-medium">4. Planner</p>
-        <p class="mt-1">Plans a detour around each obstacle and joins it to the race line</p>
-    </div>
-    <div class="border-main rounded-sm border border-dashed p-3">
-        <p class="font-medium">5. MPC</p>
-        <p class="mt-1">Picks steering and speed about 38 times a second</p>
-    </div>
-    <div class="border-main rounded-sm border border-dashed p-3">
-        <p class="font-medium">6. Motor controller</p>
-        <p class="mt-1">Drives the motor and steering servo</p>
-    </div>
+Four subsystems run on the car's NVIDIA Jetson computer. **Each one has its own page with the full details**: the design, the math, the measured results and what went wrong. The short version of each is below.
+
+<Diagram svg={overview} alt="System overview. Odometry (wheel speed), the IMU (yaw rate) and the drive commands sent to the car feed the EKF, which has fitted tire parameters and predicts from the drive commands. The drive commands also feed the residual dynamics neural network, which corrects the EKF for unmodeled dynamics. The EKF is the motion model of the particle filter, which matches LiDAR scans to the map. The state_assembler combines both into the rear-axle pose, predicted to now, and sends it to the MPPI planner as /state_estimate at 25 Hz. LiDAR scans also feed opponent state estimation for up to 3 opponents, which sends /opponents/detection_odom_i to the planner and feeds opponent trajectory prediction, which sends /opponents/predicted_path_i. Before the run, the minimum-curvature raceline optimizer makes the raceline, a path and speed profile, for the planner. The MPPI planner, in JAX on the GPU with 4096 rollouts, sends /drive to the VESC, which drives the motor and the steering servo." caption="The system, top to bottom: sensors and drive commands, state estimation and perception, the raceline made before the run, and control. Labels that start with a slash are ROS topics." />
+
+<div class="not-prose my-8 grid gap-3 sm:grid-cols-2">
+    <a href="/projects/robo-racer-state-estimation/" class="border-main hover:bg-muted block rounded-sm border border-dashed p-4 no-underline! transition-colors">
+        <p class="font-serif text-xl underline decoration-dashed decoration-1 underline-offset-4">State estimation →</p>
+        <p class="mt-1 text-sm">An EKF with tire parameters fitted to our car, a neural network for what the physics misses, and a LiDAR particle filter.</p>
+    </a>
+    <a href="/projects/robo-racer-perception/" class="border-main hover:bg-muted block rounded-sm border border-dashed p-4 no-underline! transition-colors">
+        <p class="font-serif text-xl underline decoration-dashed decoration-1 underline-offset-4">Perception →</p>
+        <p class="mt-1 text-sm">Finds up to three cars in each LiDAR scan, tracks their speed along the track, and predicts where they will be.</p>
+    </a>
+    <a href="/projects/robo-racer-planning/" class="border-main hover:bg-muted block rounded-sm border border-dashed p-4 no-underline! transition-colors">
+        <p class="font-serif text-xl underline decoration-dashed decoration-1 underline-offset-4">Planning →</p>
+        <p class="mt-1 text-sm">A minimum-curvature raceline from the map and the car's measured limits, fast enough to remake between runs.</p>
+    </a>
+    <a href="/projects/robo-racer-control/" class="border-main hover:bg-muted block rounded-sm border border-dashed p-4 no-underline! transition-colors">
+        <p class="font-serif text-xl underline decoration-dashed decoration-1 underline-offset-4">Control →</p>
+        <p class="mt-1 text-sm">MPPI on the Jetson's GPU: 4,096 sampled trajectories per plan, scored against the raceline, the walls and the other cars.</p>
+    </a>
 </div>
 
-The car follows a **race line** computed ahead of time from the track map: the path with the gentlest corners, with a speed plan limited by the tires' grip, the car's acceleration, and a safe distance from the walls.
+### State Estimation: Where the Car Is, and Where It Will Be
 
-The **MPC** (model predictive control) predicts the car's motion 0.8 s ahead and picks the steering and speed that keep it closest to the race line.
+The planner needs the car's position, heading and speed, and it needs them for the moment its next command takes effect, about 0.17 s in the future. No single sensor gives that. The LiDAR, matched against the map by a *particle filter*, says where the car is on the track, but only 15 times a second and a little late. Wheel speed and the gyro arrive 50 times a second, but their small errors add up, so the position drifts.
 
-For the full architecture, with diagrams of each part, see [Under the Hood](#under-the-hood) below.
+So the estimator works in layers. An *extended Kalman filter* (EKF), which predicts the car's motion with a model and corrects that prediction with each measurement, fuses the fast sensors. Its model knows the steering and speed commands we send and uses tire parameters fitted to our car, and a small neural network corrects what that physics misses. The particle filter then pins the result to the map.
 
-<Figure src="robo-racer/race-line-speed.png" caption="The race-day race line. It slows to about 1.7 m/s for the hairpins and reaches 3.3 m/s on the straights." width={640} />
+Using recordings from race day, I built this new state estimator. It cuts the heading error in corners by **77%** compared with its first version, its stepping stone. We've tested it on the car and it works for solo laps, but we haven't raced with it yet. We will race with it in our next race.
 
-## Getting the Real Car to Follow the Line
+<Figure src="robo-racer/estimator-comparison.png" alt="Three state estimators in a tight S-bend of the final race and over the whole race: heading predicted 0.2 s ahead is off by 10.1 degrees with raw odometry, 5.1 with 1A and 2.2 with 1C" caption="Heading predicted 0.2 s ahead, about the delay the planner has to cover. Where the turn changes direction, the first version (1A) assumes the car keeps turning as before, while the new estimator (1C) knows the command and how long this car takes to respond. All three were re-run on the final-race recording, which 1C was never fitted on. These errors include about 2° from the particle filter; the 77% compares the filters alone." />
 
-The day before the race, the motor controller died and had to be replaced. With the new one, the car cut inside every corner and hit walls. On race morning I fixed it one measured cause at a time, recording every run so each fix had a before and after:
+<div class="not-prose my-6">
+    <Button class="no-underline!" href="/projects/robo-racer-state-estimation/">Full details: state estimation →</Button>
+</div>
 
-- **Steering calibration:** the new motor controller's settings turned the wheels 25% further than commanded.
-- **Tracking the wrong point:** localization reports the LiDAR's position, 0.27 m ahead of the rear axle, but the MPC's model assumes the rear axle. Holding the LiDAR on the line makes the car cut inside. I confirmed this in a simulation of the real controller before changing the car.
-- **Delay:** the car responds about 0.2 s after a command, so the MPC now plans from where the car will be when the command takes effect.
-- **Controller tuning:** lower steering penalties and a finer prediction step (0.1 s → 0.05 s) stopped the car from turning in early.
+### Perception: Where the Other Cars Are Going
 
-<Figure src="robo-racer/paths-before-after.png" caption="The same track before and after the fixes" />
+In the final race, up to three other cars share the track. Every LiDAR scan is compared with the map. Points that don't hit a known wall are grouped into clusters, and clusters the size of a car near the raceline are tracked from scan to scan, which gives each car's speed along the track. The planner predicts each car 2 s ahead, along the raceline at its measured speed, and keeps a safety bubble around it at every moment of its own plan. At checkpoint 2 the same idea found boxes placed on the track.
 
-<Figure src="robo-racer/rear-axle-vs-lidar.png" caption="Why tracking the LiDAR cut corners (schematic): the controller held the LiDAR point on the race line, so the rear axle traced a tighter circle inside it" width={560} />
+<Video src="/videos/robo-racer/final-race-overtake-2.mp4" poster="/videos/robo-racer/final-race-overtake-2.jpg" caption="Another overtake in the final race. Our car has the green tail." width={320} />
 
-<Figure src="robo-racer/tracking-progress.png" caption="How much each fix helped, in the order they went in" />
+<div class="not-prose my-6">
+    <Button class="no-underline!" href="/projects/robo-racer-perception/">Full details: perception →</Button>
+</div>
+
+### Planning: The Raceline
+
+The raceline is the path and speed the car aims for around the track, computed before each run. My optimizer finds the least-curved path that keeps a margin from every wall: in a corner the tires' grip caps the speed, and a gentler curve lets the car carry more of it. Finding that path is a convex optimization problem, so it solves reliably, in about 30 s. The speed along the line then comes from the grip, acceleration and braking I measured on the car. Because a new line took less than a minute, on race day we could change the wall margin, grip, braking and top speed between runs, one measured step at a time.
+
+<Figure src="robo-racer/raceline-optimizer-ui.png" alt="Browser UI of the raceline optimizer: the final-race track with the raceline colored by speed, the parameters on the right and the speed profile below" caption="My optimizer's browser UI on the final-race track. The line is colored by speed, from 1.7 m/s (red) to 5.4 m/s (blue)." />
+
+<div class="not-prose my-6">
+    <Button class="no-underline!" href="/projects/robo-racer-planning/">Full details: planning →</Button>
+</div>
+
+### Control: MPPI on the GPU
+
+*Model predictive path integral control* (MPPI) plans by trial. About 12 times a second it samples 4,096 sequences of steering and acceleration, simulates each one 2 s ahead with a model of our car, scores it, and averages them all, weighting the good ones most. Unlike the linear MPC we used at checkpoint 2, it can use any cost: walls read straight from the map, a bubble around each opponent's predicted path, a nonlinear tire model. The price is computing power, so I moved the simulations to the Jetson's GPU: 4× the samples, one plan in 32 ms instead of 63–65 ms on the CPU, and the slowest command 97 ms late instead of 473 ms.
+
+<Figure src="robo-racer/mppi-pass-plan.png" alt="Map of one planning cycle in the hairpin: thousands of sampled paths colored by cost, our planned path on the inside of an opponent, the opponent's predicted path, both marked every 0.2 s up to 2 s" caption="MPPI planning a pass on the inside of the hairpin, from a race-day run before the final race. Our car (2.7 m/s) starts 1.9 m behind the opponent (2.1 m/s) and plans to be 1.0 m ahead after 2 s; it drew level 0.7 s later and was 1 m ahead after 1.5 s. Each blue line is one of the 4,096 sampled paths. The samples and the opponent's predicted path were recomputed offline with the same planner code and settings, because the log doesn't contain them." width={600} />
+
+<div class="not-prose my-6">
+    <Button class="no-underline!" href="/projects/robo-racer-control/">Full details: control →</Button>
+</div>
+
+## The Season
+
+| Event | When | What the car ran |
+|---|---|---|
+| Checkpoint 1 | Oct 2026 | Pure pursuit on a raceline |
+| Checkpoint 2 | Nov 2026 | Linear MPC with LiDAR obstacle detection and detours; the obstacles were moved every lap |
+| **Final race** | Dec 2026 | Head to head against other cars: GPU MPPI, EKF and particle filter state estimation, LiDAR opponent detection and prediction |
+
+{/* TODO: once the full final race is on YouTube, put its video ID below (the part after "watch?v=") and remove the comment markers */}
+{/* <YouTube id="VIDEO_ID" caption="The full final race, 4 minutes. Our car has the green tail." /> */}
 
 <details>
-<summary>Other fixes on the car</summary>
+<summary>Videos from the checkpoints</summary>
 
-- **Motor controller replacement:** the old one stopped showing up over USB. I ruled out the port, cable, computer, and software one at a time before replacing it.
-- **Car driving backwards:** the new motor spun the other way. Two quick fixes had hidden this in different places, so the MPC drove the car backwards. I fixed it once, at the source.
-- **Motor tuning:** fixed a speed controller gain that was 130× too low, overshoot from integral windup, and launches that stalled during motor startup.
-- **Localization speed:** a math library was spinning 5 idle threads at 100% CPU. Limiting it to one thread raised the particle filter from 16.7 to 27.7 updates per second and halved the MPC's solve time.
+<Video src="/videos/robo-racer/race-2.mp4" poster="/videos/robo-racer/race-2.jpg" caption="Checkpoint 2 on the real car. The suitcases are obstacles, moved every lap." width={400} />
+
+<Video src="/videos/robo-racer/race-2-mpc-sim.mp4" poster="/videos/robo-racer/race-2-mpc-sim.jpg" caption="Checkpoint 2 in simulation: the MPC with a dynamic bicycle model (real time, not sped up)" />
+
+<Video src="/videos/robo-racer/race-1.mp4" poster="/videos/robo-racer/race-1.jpg" caption="Checkpoint 1: pure pursuit" />
 
 </details>
 
+## Getting Faster Without Crashing
+
+Our first attempts to go faster on the final-race track each failed in a different way: at 3.5 m/s the car crashed twice, and at 3.75 m/s it weaved down the long straight. The crashes came after four changes at once, so their cause couldn't be pinned down. So we stopped chasing speed, fixed each subsystem first, and changed one thing per run:
+
+- **State estimation:** the particle filter's pose was about 60 ms old by the time the planner got it, so an EKF now predicts it forward to the present ([state estimation](/projects/robo-racer-state-estimation/)).
+- **Planner timing and sampling:** the planner moved to the GPU; it drove straight on at a hairpin until we fixed how it weights its samples, and it weaved until its steering noise was scaled with the curvature ([control](/projects/robo-racer-control/)).
+- **Speed commands:** the car braked at only 42% of what the planner asked; basing each command on the previous one raised that to 89% ([control](/projects/robo-racer-control/)).
+- **The car itself:** wheel speed read 5.9% high, the wheels turned 25% further than commanded, and the raceline assumed more braking than the car had ([the car](#the-car), [planning](/projects/robo-racer-planning/)).
+
+After that, raising the speed went much more smoothly. On race day, before the race, top speed went from 3.75 to 5.2 m/s, the car drove more than 40 full autonomous laps at 5.0 m/s, and its best lap was 19.84 s.
+
+<Figure src="robo-racer/track-and-laps.png" alt="Left: map of the final-race track with its corners named and the raceline colored by planned speed. Right: best lap falling as top speed was raised from 3.0 to 5.2 m/s" caption="The final-race track, and the best lap at each top-speed step. After the planner moved from the CPU to the GPU, laps were about 1 s faster with the same raceline and top speed (23.8 s on average over 5 laps, against 24.8 s over 11), though traffic and a few settings also differed between those runs." />
+
+Every run was recorded with its sensor data, settings, code and git commit, so any result could be traced back to its exact setup and replayed offline. Most of the fixes on these pages were found that way.
+
+## The Car
+
+<Figure src="robo-racer/car-labeled.jpg" alt="The car from above with labels: LiDAR at the front, Jetson Orin Nano, power board and VESC" caption="The car from above, front at the left." width={640} />
+
+- **Computer:** NVIDIA Jetson Orin Nano (8 GB), which runs everything, including the planner on its GPU.
+- **LiDAR:** a 2D SICK LiDAR, 0.27 m ahead of the rear axle.
+- **Motor controller:** a VESC, which runs the motor's speed loop, drives the steering servo, and reports wheel speed and the gyro.
+- **Software:** ROS 2 on Ubuntu; Python, C++ and JAX.
+
+I didn't trust the configuration until I had measured the car. A tape-measure test showed the wheel-speed scale was 5.9% off; the new motor controller turned the wheels 25% further than commanded; and two settings shown in the motor controller's tool had never been written to it, which a script that reads back and compares all 169 settings caught. Wheel slip of 12–15% under braking showed up as the gap between wheel speed and the IMU. Bigger tires gave about 10% more braking grip.
+
 <details>
-<summary>Measuring the car's real limits</summary>
+<summary>Measured limits of the car</summary>
 
-Instead of guessing the car's limits, I measured them:
-
-- **Grip:** about 0.40 (friction coefficient), from how much the car actually turned compared with how much it was asked to.
-- **Steering:** the wheels reach about 0.89× the commanded angle, measured by driving slow circles and measuring their size.
-- **Acceleration:** capped at 3.2 m/s² by the motor controller's settings, not by the motor.
-- **Top speed:** at least 5.15 m/s (the hallway ran out first).
-
-The race data first suggested the steering hit a hard limit at 0.32 rad. The slow-circle test showed the wheels reach about 0.34 rad, so the real cause was the tires sliding at race speed.
-
-<Figure src="robo-racer/steering-circle-test.png" caption="Slow-circle steering test: commanded steering against the real wheel angle" width={480} />
+| | Value | How |
+|---|---|---|
+| Grip (friction coefficient) | μ ≥ 0.40 | 3.96–4.17 m/s² held sideways for 0.5 s; wheel speed × gyro and the accelerometer agree |
+| Acceleration | 3.2 → 4.71 m/s² | as the motor controller's speed ramp was raised step by step |
+| Braking from 4 m/s | about 2.4–2.5 m | wheel speed says 2.21 m, but the tires slip 12–15% |
+| Top speed | 6.20 m/s peak | still accelerating when the room ran out |
+| Steering | real angle = 1.03 × command | automated circle-arc runs |
+| Command → yaw-rate delay | about 0.12 s | cross-correlation of the steering command and the gyro over 7 runs |
 
 </details>
-
-## Obstacle Avoidance
-
-Kevin Huang wrote the first version. I reworked it in simulation, then deployed and tuned it on the real car:
-
-- **Detection:** LiDAR points inside the track and away from the walls are grouped into obstacle boxes, confirmed after two scans.
-- **Planning:** the planner tries smooth swerves around each box and checks each one against the obstacle, the walls, and the car's steering limit. It picks the fastest, falls back to tighter and slower plans when the gap is small, and stops only as a last resort.
-
-<Figure src="robo-racer/avoidance-lap.png" caption="One lap on the real car: it leaves the race line to pass each obstacle, then rejoins it. Orange segments show the path the MPC planned 0.8 s ahead, drawn every 0.5 s." width={640} />
-
-Fixes on the real car:
-
-- Detection published nothing because coordinate updates were starved. I found the cause by replaying recorded data offline, and the fix took it from 0 to 14.6 detections a second.
-- Obstacle boxes grew until they blocked the track.
-- Walls were seen as obstacles where the map was 0.2 m off.
-- The car could stop and never restart. Now, after a second stopped, it forgets every box, rescans, and replans.
-
-<Figure src="robo-racer/obstacle-laps.png" caption="Six laps from practice runs right before the race" />
-
-## Simulation
-
-Before moving to the real car, I developed the MPC in simulation. The best lap went from 18.76 s to 8.31 s, only 0.15 s slower than the race line's ideal lap. Three changes mattered most:
-
-- **Tire slip in the MPC's model:** the simple model assumes the tires never slide, so when the race line asked for harder cornering, the car ran wide out of corners and hit walls.
-- **Weight transfer:** braking shifts weight onto the front tires and makes the car turn in harder. Adding this to the model cut tracking error by about 40%.
-- **Speed command timing:** the controller reads the car's speed, then spends about 25 ms solving, so about a third of the planned braking was lost. Predicting the speed at the moment the command lands took the lap from 9.24 s to 8.31 s.
-
-<Figure src="robo-racer/sim-lap-times.png" caption="Simulator lap time after each change" />
-## Race 1 and Earlier Labs
-
-Earlier in the course I built the LiDAR map with SLAM, implemented particle-filter localization, and wrote pure pursuit, follow-the-gap, and PID wall-following controllers.
-
-<Video src="/videos/robo-racer/race-1.mp4" poster="/videos/robo-racer/race-1.jpg" caption="Race 1" />
-
-<Video src="/videos/robo-racer/lab5-sim.mp4" poster="/videos/robo-racer/lab5-sim.jpg" caption="Race 1 simulation recording" />
 
 ## Under the Hood
 
-This section is for engineers: the whole system as it stands now, why each part is there, and what each choice trades off. On race day the particle filter fed the controller directly. After the races I rebuilt the state estimation in layers, developed it in a deliberately realistic simulator, and kept the controller's input the same so the MPC didn't have to change.
-
-<Diagram svg={d0} alt="System overview. Wheel speed, IMU and steering command go through sensor prep into EKF1. EKF1's motion between scans and the LiDAR feed the particle filter. The particle filter's pose and the prepared wheel speed and IMU feed EKF2, which gives the state to the MPC. The race line, passed through obstacle avoidance, gives the MPC its reference path. The MPC sends speed to the motor controller and steering to the servo." caption="The whole system. Sensors feed a layered estimator, which gives the MPC one state each cycle. The MPC follows the race line, or a detour around obstacles, and commands speed and steering." />
-
-### The Parts, Briefly
-
-- **Sensors.** A 2D LiDAR measures the distance to the walls in a wide sweep around the car. The motor controller reports wheel speed and has an IMU (inertial measurement unit) that measures how fast the car is turning. The car has no sensor on the steering angle itself, so the steering command stands in for it.
-- **Sensor prep.** Turns raw readings into proper units, removes known calibration errors, and writes an honest noise level onto every message, so each filter knows how much to trust it.
-- **EKF₁ (local motion).** An *extended Kalman filter* (EKF) predicts the car's motion with a model, then corrects the prediction with each measurement, weighting the two by how uncertain each one is. EKF₁ fuses wheel speed and IMU into a smooth, fast estimate of how the car is moving. Nothing in it sees the track, so its position slowly drifts.
-- **Particle filter.** Keeps many guesses ("particles") of where the car might be on the map, scores each by how well the LiDAR scan would fit the map from that spot, and keeps the likely ones. It knows where the car is on the track, but the LiDAR updates much less often than the wheel speed sensor, and each answer arrives a little late.
-- **EKF₂ (global state).** Merges the particle filter's positions with wheel speed and IMU, rejects positions that disagree too much with everything else, and handles data that arrives late. Its output is the state the controller uses.
-- **Race line.** The fastest path and speed plan around the track, computed once, ahead of time, from the map and the car's limits.
-- **Obstacle avoidance.** Finds obstacles in the LiDAR scan and plans a detour that rejoins the race line ([described above](#obstacle-avoidance)). I raced with it in Race 2.
-- **MPC.** *Model predictive control.* Many times a second, the controller predicts the car's motion over a short look-ahead, picks the steering and acceleration that follow the reference best within the car's limits, applies the first step, and then plans again.
-- **Motor controller and steering servo.** The VESC motor controller runs its own speed loop to reach the commanded speed; the servo turns the front wheels.
-
-A word on **latency**: the time between when something is measured and when the car acts on it. At racing speed the car covers real distance in that time, so much of the design below is about knowing exactly how old each piece of data is.
-
-### Subsystem Deep Dives
-
-Each subsystem below has its own diagram and a closer look at how it works. **Click a subsystem's name to expand it.**
-
 <details>
-<summary>State Estimation</summary>
+<summary>Every node, topic and coordinate frame</summary>
 
-<Diagram svg={d1} alt="State estimation. Wheel speed, IMU and steering command go through sensor prep. In the odometry frame, EKF1 (the production filter) uses wheel speed and IMU, and my shadow EKFs get the same data for comparison only. EKF1's motion between scans and the LiDAR feed the particle filter, which outputs a pose stamped at scan time, moved from the LiDAR to the rear axle. In the map frame, EKF2 fuses that pose with wheel speed and IMU, with an outlier gate and re-application of late data, and outputs the state for the MPC and the map-to-odom correction. A phase 1 assembler, drawn dashed, was replaced by EKF2 behind the same interface." caption="State estimation. Fast sensors keep a smooth local estimate, the LiDAR corrects its drift against the map, and EKF₂ merges the two. In phase 1, a simpler assembler did EKF₂'s job." />
+<Figure src="robo-racer/system-architecture-detailed.png" alt="Detailed node diagram: the VESC and LiDAR drivers feed state estimation (sensor prep, EKF with residual network, particle filter, state assembler), opponent detection and prediction, then the MPPI planner, the command mux and the motor and servo commands. Arrows are colored by coordinate frame" caption="The ROS 2 nodes that drive the car, the topics between them, and the coordinate frame of each message. The frames are explained on the state estimation page." />
 
-The sensors are good at different things. Wheel speed and IMU arrive often and with little delay, but adding up their small errors makes the position drift. The LiDAR, matched against the map, gives an absolute position, but less often and late. No single filter does both well, so I split the job into layers.
-
-**Sensor prep** is the one place where raw data becomes filter input. It converts units, subtracts the IMU's offset (learned while the car is parked), corrects the wheel speed's scale error, and keeps every original timestamp. It writes a noise level onto each message and raises it when a reading is less reliable: at very low speed, and under hard acceleration or braking. Every filter reads its sensor noise from the message, so there is exactly one place to tune it.
-
-**EKF₁** runs in the *odometry frame*, a frame that starts where the car started and drifts with it. The filter that drives the car is robot_localization, a widely used open-source EKF that I configured rather than wrote. Beside it I run my own EKFs as *shadows*: they get the same inputs, but nothing downstream uses their output, so I can compare them fairly without risking the car.
-
-- The first shadow uses a steering-aware model: the car's turning rate settles toward what its speed and steering angle predict.
-- The second also models how the speed controller turns a speed command into acceleration. For now it uses the simulator's speed controller; the real motor controller needs its own fitted model.
-
-**The particle filter** now runs once per LiDAR scan instead of once per wheel-speed message. Between scans it moves its particles by EKF₁'s motion, and it stamps each result with the time the scan was taken, not the time it finished computing. That honest stamp is what lets the next layer correct for the delay. It also moves its result from the LiDAR to the rear axle, because the LiDAR sits ahead of the axle and the rest of the system describes the car by its rear axle. While bringing it up I fixed a bug in the open-source filter: it averaged the particles' headings as plain numbers, which points the car the wrong way when the headings straddle the point where the angle wraps around.
-
-**EKF₂** runs in the *map frame*. It fuses the particle filter's poses, each placed at the time its scan was taken, with wheel speed and IMU. Each pose passes an *outlier gate*: if it is too unlikely given everything else the filter knows, it is rejected, and if poses keep being rejected the filter recovers instead of locking itself out. When a measurement arrives after newer ones have already been used, the filter rewinds, applies it in order, and replays the rest. EKF₂ publishes the correction between the map and odometry frames, and the state the MPC uses. My own shadow version of EKF₂ also estimates the IMU's slow drift as part of its state.
-
-**Phase 1 and phase 2.** In the first version, a simpler *assembler* did EKF₂'s job: it took the latest particle-filter pose and moved it forward to the present using how far EKF₁ said the car had moved since that scan. Phase 2 replaced it with EKF₂ behind the same interface, so the controller didn't change. EKF₁ stayed as it was and still feeds the particle filter.
+Each part is a separate node behind a fixed topic, so estimators, detectors and planners can be swapped in the configuration without touching the others. Every command passes through a mux, where the operator holds a joystick button for autonomy and any other input takes over.
 
 </details>
 
-<details>
-<summary>Control</summary>
+## What's Next
 
-<Diagram svg={d2} alt="One MPC cycle. The state from EKF2 (rear-axle pose, speed, yaw rate) goes through delay compensation, which replays recent commands to predict where the car will be when the new command lands. That prediction and the race line give a reference window. The bicycle model is linearized around it, and a quadratic program is solved with a cost for tracking, effort and smoothness, and limits on dynamics, steering and acceleration. Only the first step is applied, as a speed command from the planned acceleration and a steering command. The next cycle plans again." caption="One cycle of the MPC. It plans a short way ahead, applies only the first step, and plans again from the new state." />
-
-The MPC treats the car as a *bicycle model*: one steered front wheel and one rear wheel, enough to capture how steering and speed turn into motion. Each cycle it:
-
-1. **Compensates for delay.** A command takes effect a little after it is sent. The MPC replays the commands it sent recently to predict where the car will be when this new command lands, and plans from there. On the real car, this is what stopped a weave on the straights.
-2. **Takes a reference window**: the stretch of race line ahead of the car, with its target speeds.
-3. **Linearizes** the bicycle model around that reference, so the problem can be solved quickly every cycle.
-4. **Solves a quadratic program**, an optimization problem with a single best answer that solvers find reliably. Its cost rewards staying on the reference and penalizes control effort and sudden changes. Its constraints are the car's dynamics and its steering and acceleration limits.
-5. **Applies the first step only.** The planned acceleration becomes a speed command for the motor controller, and the planned steering goes to the servo. Next cycle, it plans again from the new state.
-
-**Kinematic or slip model.** The basic bicycle model is *kinematic*: it assumes the tires roll exactly where they point. I also built a *dynamic single-track* ("slip") model, which lets the tires slide sideways and accounts for weight shifting between the axles when the car brakes or accelerates. In the simulator at high speed the slip model is clearly better ([see Simulation](#simulation)). But it needs to know how fast the car is sliding sideways, which wheel speed and IMU cannot measure. In simulation I supplied that from a steady-state cornering model fitted to the simulator, and the slip MPC then drove on estimated state as well as it did on ground truth. The real car runs the kinematic model, which needs only what the car's own sensors can measure.
-
-</details>
-
-<details>
-<summary>Race Line Optimization</summary>
-
-<Diagram svg={d3} alt="Race line optimization. The track map built with SLAM gives track boundaries and widths. A minimum-curvature path is found with a margin from the walls. A speed profile is computed using a friction ellipse, where turning and speeding up share the grip, and limits measured on the real car for grip, acceleration and braking. These replaced the simulator's default limits. The result is waypoints with speeds, which go to the MPC." caption="The race line is computed once, offline. Its speed limits come from measurements on the real car." />
-
-- **Boundaries and widths.** From the map, the line down the middle of the track and how much room there is on each side.
-- **Minimum-curvature path.** An optimizer finds the path that bends as little as possible while keeping a margin from the walls. Gentler corners let the car carry more speed.
-- **Speed profile.** The speed at each point is limited by grip, which I model as a *friction ellipse*: turning and speeding up (or braking) share the same tire grip, so the car can't brake hard and turn hard at the same moment. The profile also respects the car's acceleration and braking limits.
-- **Waypoints with speeds** go to the MPC as its reference.
-
-The key lesson was that the limits must be the car's real ones. The simulator's defaults describe a different car, so I measured grip, acceleration and braking on the real car ([see above](#getting-the-real-car-to-follow-the-line)) and built the race line from those.
-
-</details>
-
-<details>
-<summary>Hardware, Testing and Tuning</summary>
-
-<Diagram svg={d4a} alt="The car's hardware. The SICK 2D LiDAR sends scans to the NVIDIA Jetson Orin Nano, which runs all the software. The Jetson sends speed and steering commands to the VESC motor controller. The VESC reports wheel speed and IMU back, sets the brushless motor's current with its own speed loop, and drives the steering servo." caption="The car. The Jetson runs everything; the VESC turns a speed command into motor current with its own control loop." />
-
-The VESC motor controller runs in speed mode: the MPC asks for a speed, and the VESC's own control loop adjusts the motor current to hold it. The VESC also reports wheel speed and the IMU, and drives the steering servo. Because the controller sends speeds rather than currents, the VESC's speed loop is part of the car's dynamics, and its tuning matters as much as the MPC's.
-
-<Diagram svg={d4b} alt="Development loop. The simulator, where no estimator may read ground truth, has realism added one effect at a time: sensor noise, then timing and dropped messages, then systematic errors (speed scale, IMU bias, steering offset and lag), then outliers and pushes, then filters told the wrong noise. Configurations are compared side by side: controller on ground truth, the original pipeline, and the new pipeline. Results go into an evaluation report, then to the real car. Measured delays, limits and calibrations from the car go back into the simulator." caption="How the software was developed: realism added one effect at a time, configurations compared side by side, and measurements from the car fed back into the simulator." />
-
-Everything was developed in a simulator first, made realistic one effect at a time:
-
-1. sensor noise;
-2. real sensor timing, delays and dropped messages;
-3. systematic errors: a wheel-speed scale error, IMU drift, and a steering offset and lag;
-4. outliers, LiDAR dropouts and sideways pushes;
-5. filters told the wrong noise levels, in both directions: too trusting of the sensors, and too trusting of the model.
-
-Each level had to pass before the next was switched on, so when something broke I knew which effect caused it. A firewall kept the results honest: an automatic test fails if any part of the estimator reads the simulator's ground truth. At each level I compared the controller on ground truth (the best case), the original race-day pipeline, and the new estimation, over several random seeds, and collected the results in an evaluation report. Measurements from the real car (its delays, limits and calibrations) then went back into the simulator and the controller.
-
-The real-car tuning stories, from the replaced motor controller to the measured delay, are told [above](#getting-the-real-car-to-follow-the-line).
-
-</details>
-
-### Architecture Choices and Trade-offs
-
-- **Layered estimation.** The LiDAR is accurate but slow and late; wheel speed and IMU are fast but drift. A fast local filter, a slower correction against the map, and a global filter to merge them gets the strengths of both. *Trade-off:* more parts, and more frames and timestamps to keep straight.
-- **The rear axle as the one reference point.** Every position in the system describes the rear axle, and the LiDAR's offset is handled explicitly in one place. When the controller tracked the LiDAR instead, the car cut every corner. *Trade-off:* every sensor that isn't at the axle needs a conversion, and each one is a chance for a mistake.
-- **An off-the-shelf filter drives; my own filters shadow it.** The production filter is well tested, so the car is safe to drive, and my filters run on exactly the same data, so the comparison is fair. *Trade-off:* the production filter can only use the motion models it ships with, and it doesn't use the steering command at all.
-- **Latency as a first-class signal.** Every timestamp comes from when the measurement was taken, the particle filter stamps its result at scan time, estimates are moved forward to the present, and the controller compensates for its own command delay. A pose stamped when it is published hides its own delay, and nothing downstream can correct a delay it can't see. *Trade-off:* every stage has to keep recent history and cope with data arriving out of order.
-- **Process noise matters even for states no sensor measures.** The production EKF also tracks acceleration, which no sensor measures directly. When I let that estimate change too little, it lagged, the speed prediction overshot at every throttle and brake change, and the controller chattered. Replays of recorded data showed nothing wrong; only a live closed-loop run exposed it.
-- **More accurate isn't automatically better.** At one point the new estimator gave the most accurate pose of any pipeline, yet made the slip MPC chatter while the laggier pipelines drove smoothly. The cause was a missing input, the car's sideways slip, which the lag in the old pipelines happened to hide. Supplying it from a cornering model fixed the chatter.
-- **Realism one effect at a time.** When the new pipeline drove cleanly with timing effects on but chattered once systematic errors were added, switching those errors off one at a time pointed to the wheel-speed scale error. The controller turns a speed that reads high into a constant push on the throttle, so calibrating the speed scale became mandatory. *Trade-off:* a slower path to a full-realism result, but every failure had one cause.
+1. **Race with the new state estimator**, and give the planner's delay prediction the same model, so the gains in prediction reach the steering ([state estimation](/projects/robo-racer-state-estimation/#whats-next)).
+2. **A second EKF that rejects LiDAR poses the gyro contradicts**, with a second IMU. That is the lasting fix for a wall hit at 5 m/s that a localization failure caused ([state estimation](/projects/robo-racer-state-estimation/#when-localization-fails)).
+3. **Settings that change around the track**: tighter tracking where there is no room, looser where the car can pass ([control](/projects/robo-racer-control/#whats-next)).
+4. **A minimum-time raceline fast enough to remake between runs** ([planning](/projects/robo-racer-planning/#whats-next)).
 
 ## What I Learned
 
-- **Measure the hardware before tuning the software.** The biggest gains came from calibration facts: steering gain, which point the pose describes, the real delay, and the real wheelbase.
-- **Fix the cause once, at the source.** Two quick fixes hid a reversed motor and made the problem harder to find.
-- **Test risky fixes offline first.** Replaying recorded data and simulating the real controller found and checked fixes without risking the car on race day.
-- **Only a closed-loop run certifies behavior.** Replays ranked the filters' accuracy well, but missed the tuning error that made the controller chatter.
-- **Stamp data when it is measured.** A delay you can't see is a delay you can't compensate for.
+- **Measure the car before tuning the software.** The speed scale, the steering gain, the delay and the motor controller's settings were all wrong at some point, and each looked like a software problem first.
+- **Record every run, and replay it.** Replaying the planner offline from a log found why it drove straight at a hairpin; replaying sensor data found why obstacle detection published nothing.
+- **Change one thing per run.** Four changes at once gave two crashes and no explanation; one change at a time took the car from 3.75 to 5.2 m/s in a day.
+- **Score a model where it will be used.** A neural network that looked 19% better in simulation was 17% worse inside the filter, because it had learned to expect the next command.
+- **Fix the cause once, at the source.** Two quick fixes hid a reversed motor and made it harder to find.
 
 ## Team
 
-**Kevin Huang** did the initial setup and calibration of the replacement motor controller (VESC) and wrote the first version of the obstacle avoidance.
+**Simon Higgins** wrote the original MPPI (model predictive path integral) planner in JAX, the starting point for our final-race planner, as well as the opponent detector and predictor, the multi-car simulation, the Raceline Studio editor, and the planner's opponent cost modes and single-track tire model option.

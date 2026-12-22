@@ -1,0 +1,54 @@
+%% The system at a glance: the same entries as the RoboRacer README's architecture diagram, top to bottom so it fits a phone.
+%% Each group's title is a text-only node (class groupTitle) linked invisibly to the group's top node, so the layout
+%% routes arrows around it; Mermaid's own subgraph titles sit where arrows enter and get crossed.
+flowchart TB
+  classDef groupTitle fill:none,stroke:none,font-weight:bold
+  subgraph Sensors[" "]
+    SensorsT["Sensors"]:::groupTitle
+    W["Odometry<br/>wheel speed"]
+    I["IMU<br/>yaw rate"]
+    L["LiDAR scans"]
+  end
+  C["Drive commands<br/>sent to the car<br/>steering + speed"]
+  subgraph Estimation[" "]
+    EstimationT["State estimation"]:::groupTitle
+    N["Residual dynamics<br/>neural network"]
+    E["EKF<br/>fitted tire parameters,<br/>predicts from the drive commands"]
+    PF["Particle filter<br/>LiDAR scan matching"]
+    A["state_assembler<br/>rear-axle pose, predicted to now"]
+    N -->|corrects for unmodeled dynamics| E
+    E -->|motion model| PF
+    E --> A
+    PF --> A
+  end
+  subgraph Perception[" "]
+    PerceptionT["Perception"]:::groupTitle
+    D["Opponent state estimation<br/>(up to 3 opponents)"] --> PR["Opponent trajectory<br/>prediction"]
+    D --- DT["/opponents/detection_odom_i"]
+  end
+  subgraph Offline[" "]
+    OfflineT["Before the run"]:::groupTitle
+    O["Minimum-curvature<br/>raceline optimizer"] --> R["Raceline<br/>path + speed profile"]
+  end
+  subgraph Control[" "]
+    ControlT["Control"]:::groupTitle
+    M["MPPI planner<br/>JAX on the GPU, 4096 rollouts"] -->|/drive| X["VESC<br/>motor + steering servo"]
+  end
+  W --> E
+  I --> E
+  C --> E
+  C --> N
+  L --> PF
+  L --> D
+  A -->|/state_estimate 25 Hz| M
+  DT --> M
+  PR -->|/opponents/predicted_path_i| M
+  R --> M
+  %% layout only: each title above its group's first node, and "Before the run" below state estimation
+  SensorsT ~~~ W
+  EstimationT ~~~ N
+  PerceptionT ~~~ D
+  OfflineT ~~~ O
+  ControlT ~~~ M
+  A ~~~ O
+  style DT fill:none,stroke:none

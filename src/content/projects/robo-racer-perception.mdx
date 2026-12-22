@@ -1,0 +1,106 @@
+---
+title: 'RoboRacer: Perception'
+description: Finding up to three other cars in each LiDAR scan, tracking their speed along the track, and predicting where they will be
+# Unlisted: reached from the RoboRacer page, not shown in the project lists
+unlisted: true
+publishDate: 'Dec 20 2026'
+period: 'Aug 2026 – Dec 2026'
+image:
+  src: '../../assets/projects/robo-racer/race-thumbnail.jpg'
+  alt: The RoboRacer car during a race run
+organization: 'University of Pennsylvania (Autonomous Car Racing, F1TENTH)'
+tools: ['C++', 'Python', 'ROS 2', '2D LiDAR', 'JAX']
+links:
+  - text: Detector and predictor code (GitHub)
+    href: 'https://github.com/JacobBau04/RoboRacer/tree/main/mppi/scripts'
+---
+
+import Diagram from '../../components/Diagram.astro';
+import RoboRacerNav from '../../components/RoboRacerNav.astro';
+import perception from '../../assets/projects/robo-racer/diagrams-final/diagram-perception.svg?raw';
+
+<RoboRacerNav current="perception" />
+
+**Who did what.** Simon Higgins wrote the first version of the opponent detector and predictor, and the planner's opponent cost modes. I fixed the detector for the real car, added the track-following prediction the car raced with, and measured how good the predictions were on race-day data. At checkpoint 2, I reworked the obstacle detection for the real car.
+
+## What It Has to Do
+
+In the final race, up to three other cars share the track with ours. To pass one without touching it, the planner has to know where each car is now and where it will be over the next two seconds, at every moment of its own plan. All of it comes from one sensor: a 2D LiDAR that measures the distance to whatever is around the car, in a wide sweep, 15 times a second.
+
+## The Design
+
+<Diagram svg={perception} alt="Opponent perception. Every point of a LiDAR scan is placed on the map using the car's pose. Points that hit a known wall are dropped, nearby points are grouped into clusters, and car-sized clusters near the raceline are kept. Up to three cars are tracked by matching each cluster to a predicted position. Confirmed cars, with position and speed along the track, are predicted 2 s ahead along the raceline at their measured speed, with parked objects staying put. The prediction feeds the planner's opponent cost, a bubble around each car compared at the same moment." caption="From a LiDAR scan to the planner's opponent cost. The idea: anything that isn't part of the map, near the raceline and the size of a car, is a car." />
+
+### Finding the Cars
+
+The detector, a C++ ROS 2 node, runs on every scan:
+
+1. **Place the scan on the map.** Each point goes from the LiDAR's frame to the rear axle's, then onto the map, using the car's current pose.
+2. **Drop the walls.** Points that land inside a known wall, with the walls grown by 0.18 m to allow for map error, are removed. What is left is everything that isn't part of the track.
+3. **Cluster.** Points closer than 0.24 m to each other belong to the same object.
+4. **Keep what looks like a car:** 5–80 points, within 0.85 m of the raceline, and between 0.08 and 0.78 m across at its longest.
+5. **Find its center.** The LiDAR only sees the near side of a car, so each cluster is moved back to where the car's center should be.
+6. **Rank the candidates** by distance to the raceline plus a fifth of their distance from us, so a cluster on the racing line close ahead counts most.
+
+### Tracking Them
+
+Each car is tracked in one of three fixed slots, so the planner always gets the same car under the same name:
+
+- **Merge duplicates.** A cluster within 0.6 m of a better-ranked one is dropped, because one car can show up as two clusters.
+- **Predict, then match.** Each track's position is moved forward by its velocity. A cluster can only match a track if it lies within 0.75 m of that prediction, and the closest pairs are matched first.
+- **Update.** A matched track jumps to its new position, and its velocity becomes the average of the old estimate and the new one from the position change, capped at 12 m/s.
+- **Confirm before trusting.** Each scan a track is seen adds a hit, and each scan it is missed takes one away. A track is published only after a net four hits, so something that flickers every other scan never becomes a car. A track unseen for 0.8 s is cleared, and its slot freed.
+- **What the planner gets** for each confirmed car: its position, its speed along the track (its velocity projected onto the raceline's direction), and the raceline's heading at its spot.
+
+**Timing.** The LiDAR sweeps around once in 1/15 s, and at 5 m/s our car moves about 0.3 m in that time. Each detection is stamped with the middle of its scan, after correcting for when the driver stamps the scan, and scans the pose history can't cover are rejected.
+
+## Predicting Where They Will Go
+
+In the configuration the car raced with, the planner predicts each opponent itself, from the last detections, at every one of the 20 steps of its 2 s plan:
+
+- **Moving cars follow the track.** Each one moves along the raceline at its measured speed, keeping its current offset to the left or right of the raceline. The offset and its sideways speed come from a line fit over the last 0.25 s of detections.
+- **Lane changes.** A car already moving sideways is predicted to keep moving that way for a little while, fading out over 0.2 s, and never more than 1 m off the raceline, so a prediction can't swerve through a wall. Tuned on 1,280 detections of moving opponents from seven test runs, this cut the median sideways error by 15–25% compared with holding the offset.
+- **Trust fades with time.** A moving car's cost counts fully for the first 0.5 s of the plan, then fades to zero at 1.5 s, because the prediction gets worse the further ahead it looks.
+- **Parked cars stay put.** An object that stays in one place is held where it was last seen for the whole plan and kept for 3.5 s after its last detection. Without this, the planner saw a parked car only about 2 m ahead at 3 m/s.
+
+A separate predictor node publishes each car's path as 20 poses 0.1 s apart, assuming it keeps its speed along the track and drifts back toward the raceline. The planner can use that instead, with one setting.
+
+### How Good Are the Predictions?
+
+Over about 1,900 detections of moving opponents from one test day, holding each car's offset from the raceline was off sideways by up to 0.42 m (90th percentile) 0.5 s ahead, and 0.61 m 1 s ahead. Predicting that each car drifts back to the raceline, or follows a line learned from its earlier laps, was worse. Other cars don't follow our raceline, and nobody can see a lane change coming.
+
+That limit showed up on the car. Twice on that test day, an opponent drifted sideways into our car while we were alongside. The first contact led to the lane-change term above. In the second, the opponent swung 0.5 m sideways in 0.4 s coming out of a corner. That led to an option to widen each moving car's bubble sideways the further ahead the plan looks (+0.2 m at 0.5 s, +0.4 m from 1 s on). With +0.4 m a pass still fits next to about 92% of the opponent positions seen on the final-race track. The wider bubble hasn't been driven yet.
+
+## How the Planner Keeps Clear
+
+The planner's opponent cost compares the two cars **at the same moment**: step *k* of our plan against step *k* of the opponent's prediction. So driving through a spot the opponent has already left costs nothing, which is what makes passing possible. Distance is measured from three points on our car (rear axle, middle and front), because checking the rear axle alone let the front bumper hit first. A contact closer than 0.60 m between those points and the opponent's center costs heavily. Near an opponent the pull back toward the raceline is weakened, so the car can leave the line to get around.
+
+After runs where the operator had to step in because the planner went for passes with only 12–17 cm of predicted room, the bubble grew by 5 cm. How the cost fits into the planner is on the [control page](/projects/robo-racer-control/).
+
+## Problems Found on the Car
+
+- **Phantom opponents.** The detector mixed up the LiDAR's position with the rear axle's, 0.27 m apart, which produced opponents that weren't there. Converting the scan to the rear axle first fixed it.
+- **A car right in front was missed.** At under 1 m, a car fills many more LiDAR points than the cluster limit allowed; the limit was raised.
+- **The planner froze** the first time it saw an opponent after starting up; fixed.
+- **Remaining weaknesses:** a piece of wall that shows up consistently, like the ghosts some corners produced, still passes the hit count. And matching the closest pairs first can swap two cars that drive side by side.
+
+## Checkpoint 2: Obstacle Detection
+
+At checkpoint 2 there were no other cars, but boxes were placed on the track and moved every lap. I reworked the obstacle detection for the real car on the same idea: LiDAR points inside the track and away from the map's walls are each placed with the car's pose at that beam's own time, grouped into boxes in track coordinates, and confirmed after two scans. The planning page shows how the car [drove around them](/projects/robo-racer-planning/#checkpoint-2-detours-around-obstacles).
+
+Fixes on the real car:
+
+- **Detection published nothing.** Replaying the recorded data offline showed that its coordinate transforms were being starved; a one-line fix took it from 0 to 14.6 detections a second.
+- **Boxes only ever grew**, until they blocked the track.
+- **Walls were seen as obstacles** where the map was up to 0.2 m off.
+- **The car could stop and never restart.** Now, after a second stopped, it forgets every box, scans again and replans.
+
+<Figure src="robo-racer/obstacle-laps.png" alt="Six laps with obstacles from practice runs right before checkpoint 2" caption="Six laps with obstacles, from practice runs right before checkpoint 2." />
+
+## What's Next
+
+- **Better matching when cars drive side by side**, instead of closest pairs first.
+- **Fit a box to each car** for a better center and heading than the cluster's.
+- **Drive the widening bubble** and measure whether passes stay safe without getting too timid.
+
+<RoboRacerNav current="perception" />

@@ -1,0 +1,35 @@
+%% State estimation, top to bottom so it fits a phone.
+%% Each group's title is a text-only node (class groupTitle) linked invisibly to the group's top node, so the layout
+%% routes arrows around it; Mermaid's own subgraph titles sit where arrows enter and get crossed.
+flowchart TB
+  classDef groupTitle fill:none,stroke:none,font-weight:bold
+  subgraph In[" "]
+    InT["Inputs"]:::groupTitle
+    W[Wheel speed + gyro<br/>50 times a second]
+    C[Drive commands<br/>steering + speed]
+    L[LiDAR scan<br/>15 times a second]
+  end
+  SP[Sensor prep<br/>units, gyro offset, speed scale]
+  subgraph EKF[" "]
+    EKFT["EKF, odom frame"]:::groupTitle
+    PR["Predict: speed loop + fitted tire model<br/>estimates all 8 states:<br/>v, z, b, r, β, ψ, x, y"]
+    NN[Residual neural network<br/>small, bounded correction]
+    UP["Correct: wheel speed measures v,<br/>the gyro measures r;<br/>the update adjusts all 8 states"]
+  end
+  PF["Particle filter: matches the scan to the map<br/>estimates the LiDAR's pose x, y, θ<br/>in the map frame, at the scan time"]
+  AS["State assembler: moves it to the rear axle<br/>and adds the EKF's motion since the scan<br/>rear-axle pose x, y, ψ in the map frame, now,<br/>+ the EKF's speed v and yaw rate r"]
+  OUT[State estimate, 25 times a second<br/>map frame, rear axle]
+  W --> SP --> UP
+  C --> PR
+  C --> NN
+  NN --> PR
+  PR --> UP
+  UP -->|motion between scans| PF
+  L --> PF
+  PF --> AS
+  UP -->|motion since the scan| AS
+  AS --> OUT
+  OUT --> M[MPPI planner]
+  %% layout only: each title above its group's first node
+  InT ~~~ C
+  EKFT ~~~ NN

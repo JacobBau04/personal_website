@@ -1,0 +1,14 @@
+%% Raceline optimizer, top to bottom so it fits a phone
+flowchart TB
+  MAP[SLAM map of the track] --> CEN[Centerline<br/>side openings closed, specks removed,<br/>a point every 0.3 m]
+  MAP --> DT[Distance to the nearest wall<br/>in every direction]
+  LIM[Measured limits of the car<br/>grip, acceleration, braking,<br/>steering, top speed]
+  CEN --> QP[Minimum-curvature path<br/>convex QP, re-solved until it settles]
+  DT -->|bounds: half the car's width + a margin| QP
+  LIM -->|steering limit| QP
+  QP --> CHK{Too close to a wall<br/>anywhere?}
+  CHK -->|yes: tighten the bounds| QP
+  CHK -->|no| SPD[Speed profile<br/>cornering limit, then acceleration<br/>and braking passes]
+  LIM --> SPD
+  SPD --> OUT[Raceline: path, speed,<br/>acceleration, predicted lap time]
+  OUT --> M[MPPI planner]

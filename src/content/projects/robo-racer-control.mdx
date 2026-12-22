@@ -1,0 +1,191 @@
+---
+title: 'RoboRacer: Control'
+description: MPPI on the Jetson's GPU, with 4,096 sampled trajectories per plan scored against the raceline, the walls and the other cars, and the linear MPC that came before it
+# Unlisted: reached from the RoboRacer page, not shown in the project lists
+unlisted: true
+publishDate: 'Dec 20 2026'
+period: 'Aug 2026 – Dec 2026'
+image:
+  src: '../../assets/projects/robo-racer/race-thumbnail.jpg'
+  alt: The RoboRacer car during a race run
+organization: 'University of Pennsylvania (Autonomous Car Racing, F1TENTH)'
+tools: ['JAX', 'CUDA', 'Python', 'ROS 2', 'MPPI', 'Model predictive control (MPC)', 'NVIDIA Jetson']
+links:
+  - text: Planner code (GitHub)
+    href: 'https://github.com/JacobBau04/RoboRacer/tree/main/mppi'
+---
+
+import Diagram from '../../components/Diagram.astro';
+import Formula from '../../components/Formula.astro';
+import RoboRacerNav from '../../components/RoboRacerNav.astro';
+import control from '../../assets/projects/robo-racer/diagrams-final/diagram-control.svg?raw';
+import controlIO from '../../assets/projects/robo-racer/diagrams-final/diagram-control-io.svg?raw';
+
+<RoboRacerNav current="control" />
+
+**Who did what.** Simon Higgins wrote the original MPPI planner in JAX, in simulation, with its opponent cost modes, a single-track tire model option and a tuned configuration. I took it onto the real car (the pose offset, delay compensation, steering limits and costs measured along the raceline), moved it to the GPU, fixed its speed commands and fitted a Magic Formula tire model for it. The checkpoint-2 MPC further down is mine.
+
+## MPPI Controller Inputs and Outputs
+
+<Diagram svg={controlIO} alt="The MPPI controller's inputs and outputs. The full state estimate, the raceline, the map and the opponent trajectory estimate go into the MPPI controller, which outputs a steering angle and a velocity command." />
+
+Many times a second, turn the car's current state, the raceline and the predicted paths of the other cars into one steering angle and one speed for the motor controller. It has to stay fast, never touch a wall, get around slower cars without hitting them, and do all of that on a small computer, with a car that responds about 0.12 s after each command.
+
+<Figure src="robo-racer/mppi-corner-plan.png" lead="Example sampling of MPPI controller (samples in blue and selected path in orange)." alt="Map of one planning cycle in an S-bend: the fan of sampled paths bends around the end of a wall, and the chosen plan, marked every 0.2 s, follows the turn close to the raceline" caption="MPPI planning through an S-bend, from a race-day run before the final race, with no opponent near. Our car enters at 2.9 m/s. Each blue line is one of the 4,096 sampled paths; pale ones cost the most. The plan, marked every 0.2 s, turns 90° around the end of the wall in 2 s and stays within 16 cm of the raceline. The steering noise grows with the raceline's curvature, so the samples reach around the corner. The samples were recomputed with the same planner code and settings, because the log does not contain them." width={620} />
+
+## One Planning Cycle
+
+<Diagram svg={control} alt="One MPPI planning cycle. The state estimate (pose, speed, yaw rate) is first predicted through the delay by replaying the commands already sent. 4,096 control sequences are sampled around the previous plan and each is rolled out 2 s ahead on the GPU with a model of the car. Each rollout is scored on the raceline, speed, walls, opponents and smoothness, using the raceline, the distance to the walls and the opponent predictions. The rollouts are weighted by score, with the temperature set so about 50 samples count, and the weighted average is the new plan. Its first step goes to the motor controller as a steering and speed command; the plan, shifted one step, is the starting point of the next cycle." caption="One cycle of the planner, about 12 times a second." />
+
+1. **Predict through the delay.** The latest pose is moved 0.17 s forward by replaying the commands already sent in that window. Steering takes about 0.12 s to show up in the car's yaw rate, and the planner needs about 44 ms from pose to command, so planning from the raw pose steers too late.
+2. **Sample.** 4,096 sequences of acceleration and steering are drawn around the previous plan, shifted one step (a *warm start*). Each covers 20 steps of 0.1 s, so 2 s ahead.
+3. **Roll out** every sequence on the GPU with a model of the car (below).
+4. **Score** each rollout: its distance and heading error from the raceline, measured along and across the raceline; its speed error; its clearance from the map's walls; and a bubble around each opponent's predicted position.
+5. **Weight and average.** The rollouts are weighted by cost, and the first command of the weighted average goes to the motor controller.
+
+## The Math
+
+Sample *k* of *K* = 4,096 is the shifted previous plan <Formula tex={String.raw`\bar u`} /> plus random noise, clipped to what the car can do:
+
+<Formula display tex={String.raw`u_t^{k} = \operatorname{clip}\!\left(\bar u_t + \varepsilon_t^{k}\right), \qquad \varepsilon_t^{k} \sim \mathcal{N}(0, \Sigma_t), \qquad t = 1, \dots, H = 20`} />
+
+The steering noise is correlated from one step to the next (0.9), so the samples are smooth curves instead of jitter, and its size grows with the raceline's curvature <Formula tex={String.raw`\kappa_{\text{ref}}`} /> at that point:
+
+<Formula display tex={String.raw`\sigma_\delta = \min\!\left(0.15 + 0.25\,|\kappa_{\text{ref}}|,\; 0.6\right)\ \text{rad}`} />
+
+That is 0.15 rad on the straights and 0.33–0.43 rad in the hairpins. The cost of a sample adds up over the horizon:
+
+<Formula display tex={String.raw`S_k = \sum_{t=1}^{H} \Big( c_{\text{raceline}} + c_{\text{speed}} + c_{\text{wall}} + c_{\text{opponent}} + c_{\text{smoothness}} \Big)`} />
+
+The opponent cost compares both cars at the same time step, so crossing a spot the opponent has already left costs nothing. Each sample then gets a weight, and the new plan is the weighted average:
+
+<Formula display tex={String.raw`w_k = \frac{\exp\!\big(-(S_k - S_{\min})/\lambda\big)}{\sum_{j=1}^{K} \exp\!\big(-(S_j - S_{\min})/\lambda\big)}, \qquad u_t = \sum_{k=1}^{K} w_k\, u_t^{k}`} />
+
+**Adaptive temperature.** The temperature <Formula tex={String.raw`\lambda`} /> sets how picky the average is. Too small, and a single sample decides the plan; too large, and bad samples get a say. No fixed value fits, because costs grow sharply near walls and opponents. So every cycle solves for the <Formula tex={String.raw`\lambda`} /> that gives an *effective sample size* of 50:
+
+<Formula display tex={String.raw`\mathrm{ESS}(\lambda) = \frac{1}{\sum_{k=1}^{K} w_k^2} = 50`} />
+
+ESS grows with <Formula tex={String.raw`\lambda`} />, so 24 bisection steps on <Formula tex={String.raw`\log\lambda`} /> find it. Around the pass below, <Formula tex={String.raw`\lambda`} /> moved between 1.3 and 2.8 within two seconds. [Below](#the-car-drove-straight-at-a-hairpin) is the failure this replaced.
+
+<Figure src="robo-racer/mppi-pass-plan.png" alt="Map of one planning cycle in the hairpin: thousands of sampled paths colored by cost, our planned path on the inside of an opponent, the opponent's predicted path, both marked every 0.2 s up to 2 s" caption="MPPI planning a pass on the inside of the hairpin, from a race-day run before the final race. The times count from the start of the plan, and each thin black line joins our car and the opponent at the same moment. Our car (2.7 m/s) starts 1.9 m behind the opponent (2.1 m/s) and plans to be 1.0 m ahead after 2 s. It drew level 0.7 s later and was 1 m ahead after 1.5 s. A third car further ahead, which the planner also avoided, is not drawn. Each blue line is one of the 4,096 sampled paths; pale ones cost the most, for example because they hit a wall or a car. The map, the cars and our plan come from the log. The samples and the opponent's predicted path were recomputed with the same planner code and settings, because the log does not contain them." width={600} />
+
+## Why MPPI Instead of the Checkpoint-2 MPC
+
+At checkpoint 2 the car ran a linear model predictive controller (MPC): it linearizes a simple model of the car around the raceline and solves a convex optimization problem every cycle. That is fast, and it was enough to follow a line past static boxes.
+
+Racing other cars needs costs that aren't convex: walls read straight from the map, a bubble around each opponent's predicted path, and a nonlinear tire model. *Model predictive path integral control* (MPPI) doesn't solve an optimization problem. It simulates thousands of randomly varied control sequences, scores each, and averages them, weighted by score. So any model and any cost fit. The price is computing power, which is why the simulations moved to the GPU.
+
+## Moving MPPI to the GPU
+
+On the Jetson's CPU, MPPI managed 1,024 rollouts in 63–65 ms, so the car got a new command only every 80 ms or so, with stalls of up to 473 ms. I moved the rollouts and the cost to the Jetson's GPU in JAX with CUDA, at 4,096 rollouts per plan:
+
+| | CPU, 1,024 rollouts | GPU, 4,096 rollouts |
+|---|---|---|
+| Time for one plan (median) | 63–65 ms | 32 ms |
+| Pose in → command out (median / worst) | 79–83 / 141–473 ms | 53 / 97 ms |
+| Planning rate | 10.8–11.3 per second | 11.8 per second (capped on purpose) |
+| Lap times | best 24.6–25.4 s | 23.8–25.3 s, 5 laps in a row |
+| Times the operator took over | 12 / 21 | 3 |
+| Distance from the raceline (median / 95th percentile) | 0.17–0.20 / 0.76 m | 0.14 / 0.48 m |
+
+That is one 2.5-minute GPU run against two CPU runs, on the same map and raceline. The opponent bubble and the opponents' driving also differed, so only the timing rows are certain to come from the GPU. With the GPU, the planner no longer limited the lap time; the raceline's top speed did.
+
+- **The rate is capped on purpose.** The planner plans at most every 75 ms. The warm start shifts the previous plan by one 0.1 s model step, so planning much faster than that would shift it by the wrong amount.
+- **No silent fallback.** The planner refuses to start without a GPU and never quietly falls back to the CPU. It builds in its own ROS workspace, so the CUDA version of JAX never touches the rest of the software.
+- **On the car, a plan takes 32 ms against 15–20 ms on the bench,** probably because the other nodes share the CPU (not confirmed). The first plan takes about 3 s while JAX compiles it for the GPU.
+
+## Vehicle Models
+
+Each rollout simulates the car with one of three models, chosen with one setting:
+
+- **Kinematic:** the bicycle model, which assumes the tires roll exactly where they point.
+- **Single-track (raced):** lets the tires slide sideways, with linear, clipped tire forces, starting from the measured yaw rate.
+- **Magic Formula:** single-track with a nonlinear tire curve, which I fitted on race-day data; it hasn't been driven yet.
+
+In corners the planner's model predicted the car turning more than it did, so the car ran wide. Fitting the single-track model's tire stiffnesses and yaw inertia to 10 race-track runs halved the 1-second heading prediction error in corners, from 0.196 to 0.103 rad, and the same held when each run was left out of the fit in turn. The Magic Formula tire cut it further on held-out runs (0.27 → 0.20 rad and 0.18 → 0.13 rad). Tests show the other two models are bit-for-bit unchanged by the Magic Formula option.
+
+## Fixes Driven by Car Data
+
+Each of these started as a problem on the real car and ended with a measured result.
+
+### The Car Drove Straight at a Hairpin
+
+- **Problem:** on its first run on the final-race track, the car went straight at the first sharp corner. Friction was the first suspect.
+- **Evidence:** we replayed MPPI offline from the logged state; its steering matched the car's to within about 0.01 rad. A full-lock plan that cleared the wall cost 4.1 and going straight cost 51.3, yet MPPI chose straight. About 40% of the 1,024 samples hit the wall, and normalizing the costs by the worst one made the weights nearly uniform: the 10 best samples got under 3% of the weight. And independent noise at every 0.1 s step spread the steering only ±0.05 rad over 1 s, while the hairpin needed −0.35 rad held for a full second. The data showed no shortage of grip.
+- **Decision:** set the temperature every cycle so a fixed number of samples count (the effective sample size above), and correlate the steering noise over time.
+- **Result:** the next version drove the track's best lap at the time, with no wall hits.
+
+### The Car Braked at Only 42% of What Was Asked
+
+- **Problem:** the car reached the S-bends and the hairpin 0.6–0.9 m/s faster than the raceline and once scraped the chicane. It braked at only 42% of what the planner asked.
+- **Rejected hypothesis:** "the motor controller's speed loop is slow". A model fitted on two laps and tested on a third showed it is fast (a time constant of about 0.09 s, not 0.26 s).
+- **Evidence:** each speed command was the measured speed plus a step. But it went out about 80 ms into an 87 ms cycle, while the estimate read slightly high under braking, so every command undid about half of the previous one. A simulation of exactly this reproduced the measured braking (−0.45 against −0.47 m/s²).
+- **Decision:** I based each command on the previous command instead of the measurement, with guards, behind a configuration switch, and tested it with unit tests and a fake car before the real one.
+- **Result on the car:** braking rose from **42% to 89%** of what was planned, acceleration from 56% to 96%, and the hairpin overspeed fell from +0.67 to +0.21 m/s.
+
+### A Weave on the Straight
+
+- **Problem:** at 3.75 m/s the car fishtailed down the long straight at about 1 Hz: steering nearly lock to lock, and 5.5–5.7 m/s² sideways on a straight.
+- **Evidence:** the gyro showed the same 1 Hz oscillation as the steering, so the car really yawed; it wasn't an artifact of the pose estimate. 75–90% of the steering's power was at 0.5–2 Hz, and the swing grew with the delay between pose and command (worst on the CPU). A "perfect car" bench test, with a fake pose that follows the raceline exactly on an isolated ROS network, showed the planner alone still jittered; the car only amplified it.
+- **Rejected alternatives, each measured on the car:** a more accurate delay prediction raised the steering spread from 0.11–0.14 to 0.19–0.20 rad. Starting from a predicted state cut the heading prediction error from 6.7° to 2.9°, but raised the spread to 0.177 rad and brought the plan to 0.00 m from the wall. The old over-prediction had been damping the loop, so both changes were removed.
+- **Decision:** we scaled the steering noise with the raceline's curvature (the formula above), and set the delay compensation from 0.14 to 0.17 s, from the measured 0.12 s command-to-yaw lag plus the GPU's planning time.
+- **Result on the car:** steering change per cycle −60%, yaw rate −46%, heading error 11.1° → 5.4° RMS, sideways acceleration 3.1 → 1.7 m/s², and the same lap time. It held at 4.6 m/s.
+
+## Safety: A Deadman That Fails Closed
+
+The standard F1TENTH joystick setup blocks autonomy only by publishing "stop" while the joystick is sending messages. In Dec 2026 the joystick went silent, and 1.1 s later the car drove off under MPPI with no button held. It ran for 63 s. We replaced it with a lock-based deadman that fails closed: the command mux only lets the planner through while a lock message keeps arriving, with a 0.3 s timeout, so no input means stop. A hold-the-space-bar keyboard version works without a controller. Tested against the real mux on an isolated ROS network (not yet on the car): every stop path worked, and killing the process blocked the planner's commands within 0.26 s.
+
+## Checkpoint 2: The Linear MPC
+
+Before MPPI, I wrote the linear MPC the car ran at checkpoint 2, with the particle filter as its state estimate. Each cycle it:
+
+1. **Compensates for delay:** replays the commands sent recently to predict where the car will be when this command lands, and plans from there.
+2. **Takes a reference window**, the stretch of raceline ahead with its target speeds.
+3. **Linearizes** the bicycle model around that reference, so the problem can be solved quickly every cycle.
+4. **Solves a quadratic program** whose cost rewards staying on the reference and penalizes control effort and sudden changes, under the car's dynamics and its steering and acceleration limits.
+5. **Applies the first step only:** the planned acceleration becomes a speed command, and the planned steering goes to the servo. Next cycle, it plans again.
+
+### In Simulation First
+
+On the simulator's track, the MPC went from an 18.76 s lap with wall hits to a clean **8.31 s** lap over 15 measured steps, only 0.15 s slower than the raceline's ideal. Three changes mattered most:
+
+- **Tire slip in the model.** The kinematic model assumes the tires never slide, so when the raceline asked for harder cornering, the car ran wide and hit walls. A dynamic single-track ("slip") model fixed that.
+- **Weight transfer.** Braking shifts weight onto the front tires and makes the car turn in harder. Adding it to the model cut the tracking error by about 40%.
+- **Speed command timing.** The controller read the car's speed, then spent about 25 ms solving, so about a third of the planned braking was lost. Predicting the speed at the moment the command lands took the lap from 9.24 s to 8.31 s.
+
+On the real car the MPC used the kinematic model: the slip model needs the car's sideways velocity, which wheel speed and the gyro can't measure.
+
+<Figure src="robo-racer/sim-lap-times.png" alt="Simulator lap time after each change, falling from 18.76 s to 8.31 s" caption="Simulator lap time after each change." />
+
+### On the Real Car
+
+Three days on the real car before checkpoint 2, starting with a motor controller that died and had to be replaced. With the new one, the car cut inside every corner and hit walls. I fixed it one measured cause at a time, recording every run so each fix had a before and an after:
+
+- **Steering calibration:** the new motor controller turned the wheels 25% further than commanded.
+- **Tracking the wrong point:** localization reports the LiDAR's position, 0.27 m ahead of the rear axle, but the MPC's model assumes the rear axle. Holding the LiDAR on the line makes the rear axle cut inside. I found it by measuring how the pose point drifts into turns, and confirmed it in a closed-loop simulation running the real controller code before changing the car.
+- **Delay:** the delay compensation was 0.26 s, but the car's delay was 0.20 s.
+- **Tuning:** the MPC's weights and a too-coarse 0.1 s prediction step (now 0.05 s) made it steer early.
+
+| | Start of tracking work | After the fixes |
+|---|---|---|
+| Mean distance from the raceline | 21.6 cm | **4.2 cm** |
+| Largest distance | 53.6 cm | **12.8 cm** |
+| Closest the car came to a wall | contact (3 wall hits) | **30 cm** |
+
+<Figure src="robo-racer/paths-before-after.png" alt="Two maps: before the fixes the car drifts off the raceline and touches walls; after them it follows the line" caption="The driven path before the fixes, with wall contacts, and after them." />
+
+<Figure src="robo-racer/rear-axle-vs-lidar.png" alt="Schematic: holding the LiDAR point on the raceline makes the rear axle trace a tighter circle inside it" caption="Why tracking the LiDAR cut corners (schematic): the controller held the LiDAR point on the raceline, so the rear axle traced a tighter circle inside it." width={560} />
+
+<Figure src="robo-racer/tracking-progress.png" alt="Tracking error and wall clearance after each fix, in the order the fixes went in" caption="How much each fix helped, in the order they went in." />
+
+## Checkpoint 1: Pure Pursuit
+
+At checkpoint 1 the car followed a raceline with pure pursuit: it steers toward a point a fixed distance ahead on the line, using only the geometry of the bicycle model. Earlier in the course I also wrote follow-the-gap and PID wall-following controllers.
+
+## What's Next
+
+1. **Settings that change around the track.** Today one set of cost weights covers the whole track. Splitting it into regions (the long straight, the S-bends, the hairpin, the places where passing is possible) would let the planner track the raceline tightly where there is no room and loosen it where it can pass. Curvature-scaled steering noise is a first step of this kind.
+2. **Use the new state estimator's model in the delay step.** The planner still predicts through its delay with the kinematic model, so the [state estimator's](/projects/robo-racer-state-estimation/) gains 200 ms ahead don't reach the steering yet.
+3. **Drive the Magic Formula model and the widening opponent bubble**, both fitted or built from race-day data but not yet driven.
+
+<RoboRacerNav current="control" />

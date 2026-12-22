@@ -1,0 +1,182 @@
+---
+title: 'RoboRacer: State Estimation'
+description: An EKF that predicts from the drive commands with tire parameters fitted to our car, a residual dynamics neural network, and a LiDAR particle filter
+# Unlisted: reached from the RoboRacer page, not shown in the project lists
+unlisted: true
+publishDate: 'Dec 20 2026'
+period: 'Aug 2026 – Dec 2026'
+image:
+  src: '../../assets/projects/robo-racer/race-thumbnail.jpg'
+  alt: The RoboRacer car during a race run
+organization: 'University of Pennsylvania (Autonomous Car Racing, F1TENTH)'
+tools: ['Python', 'PyTorch', 'NumPy', 'ROS 2', 'Extended Kalman filter', 'Particle filter']
+links:
+  - text: State estimation code (GitHub)
+    href: 'https://github.com/JacobBau04/RoboRacer/tree/main/state_estimation'
+  - text: Full study and report (GitHub)
+    href: 'https://github.com/JacobBau04/RoboRacer/tree/main/system_id/estimator_1c_2026-12-17'
+---
+
+import Diagram from '../../components/Diagram.astro';
+import Formula from '../../components/Formula.astro';
+import RoboRacerNav from '../../components/RoboRacerNav.astro';
+import estimation from '../../assets/projects/robo-racer/diagrams-final/diagram-estimation.svg?raw';
+
+<RoboRacerNav current="state-estimation" />
+
+## What It Has to Do
+
+The planner needs the car's position, heading, speed and yaw rate (how fast it is turning), at the rear axle, on the track's map, 25 times a second. And it needs them for the moment its next command takes effect, not for the moment the sensors measured them. The car responds about 0.12 s after a steering command, and planning takes time too, so the planner works from where the car will be 0.17 s from now.
+
+No sensor gives that directly. Each is good at something different:
+
+- **The LiDAR**, matched against the map by a particle filter, says where the car is on the track. But it arrives only 15 times a second, and each answer is already a little old.
+- **Wheel speed and the gyro**, both from the motor controller (VESC), arrive 50 times a second with little delay. But they only measure motion, and adding up their small errors makes the position drift.
+- **The drive commands** say what the car was just told to do. The car's motion follows about a tenth of a second later, so the commands are the best clue about the near future.
+
+## The States
+
+<div class="max-w-sm [&_td:first-child]:border-r [&_td:first-child]:border-main [&_th:first-child]:border-r [&_th:first-child]:border-main">
+
+| State | Symbol |
+|---|---|
+| Speed | *v* |
+| Acceleration | *z* |
+| Acceleration bias<br />(slope, drag, battery) | *b* |
+| Yaw rate | *r* |
+| Sideslip angle | *β* |
+| Heading | *ψ* |
+| Position, x | *x* |
+| Position, y | *y* |
+
+</div>
+
+## The Design
+
+<Diagram svg={estimation} alt="State estimation, with what each step estimates. Wheel speed and gyro go through sensor prep to the EKF's correction step. The drive commands feed the EKF's prediction step and the residual neural network, which adds a small, bounded correction to the prediction. In the odom frame, the prediction step, using a speed loop and a fitted tire model, estimates all 8 states: speed v, the speed loop's acceleration z, an acceleration bias b, yaw rate r, sideslip angle beta, heading psi and position x, y. The correction step uses wheel speed, which measures v, and the gyro, which measures r, and adjusts all 8 states. The EKF gives the particle filter its motion between scans; the particle filter matches each LiDAR scan to the map and estimates the LiDAR's pose x, y, theta in the map frame at the scan time. The state assembler moves that pose to the rear axle and adds the EKF's motion since the scan, giving the rear-axle pose x, y, psi in the map frame for the present moment, plus the EKF's speed v and yaw rate r. This state estimate, 25 times a second, goes to the MPPI planner." caption="State estimation, with what each step estimates. The EKF's 8 states, in the odom frame: speed v, the speed loop's acceleration z, an acceleration bias b, yaw rate r, sideslip angle β, heading ψ and position (x, y). θ is the LiDAR's heading on the map. The EKF keeps a fast, smooth estimate of the motion, the particle filter pins it to the map, and the assembler combines the two into one pose for the present moment." />
+
+1. **Sensor prep** turns raw wheel speed and gyro readings into filter inputs: it converts units, corrects the wheel-speed scale, and subtracts the gyro's offset, which it learns while the car stands still for the first two seconds. It also attaches a noise level to every reading, raised at very low speed and under hard acceleration or braking, so the filter knows how far to trust it.
+2. **The EKF** (extended Kalman filter) predicts the car's motion with a model and corrects the prediction with every wheel-speed and gyro reading, weighting each by how uncertain it is. Its model knows the steering and speed commands and uses tire parameters fitted to our car, and a small **residual neural network** corrects what that physics misses (below). It runs in the *odom* frame, which starts where the car started and drifts with it.
+3. **The particle filter** keeps many guesses ("particles") of where the car might be, scores each by how well the LiDAR scan fits the map from that spot, and keeps the likely ones. It runs once per scan, moves its particles by the EKF's motion since the last scan, and stamps its answer with the time the scan was taken, not the time it finished computing.
+4. **The state assembler** takes the latest particle-filter pose, which is the LiDAR's, moves it 0.27 m back to the rear axle, and adds the motion the EKF measured since that scan. The planner gets a current pose 25 times a second.
+
+**Why it's built this way: physics first, learning only where it pays.** A model fitted from physics behaves sensibly outside the data it was fitted on; a neural network may not. So the network only corrects the physics, its output is bounded, and I kept it only because it improved the heading inside the filter by more than the spread between training runs with different random seeds.
+
+## Why the First Version Wasn't Enough
+
+The first version of this estimator, called **1A** in the code, was the stepping stone. Its EKF assumed the car keeps the same acceleration and the same yaw rate, and it ignored the commands we sent. Between two sensor readings 20 ms apart, that hardly matters. But the estimator often has to predict much further ahead:
+
+- the planner's delay compensation looks 0.17 s ahead;
+- the assembler moves each LiDAR pose forward to the present;
+- wheel speed and gyro both come through the motor controller, so one USB hiccup loses both at once, and then the model is all there is.
+
+In a corner that changes direction, "keep turning as before" is exactly wrong.
+
+<Figure src="robo-racer/estimator-comparison.png" alt="Three state estimators compared in a tight S-bend of the final race and over the whole race: heading predicted 0.2 s ahead is off by 10.1 degrees with raw odometry, 5.1 with 1A and 2.2 with 1C" caption="Why the new estimator (1C) predicts better. Where the turn changes direction, raw odometry assumes the car turns the instant the steering is commanded, and 1A assumes it keeps turning as before. 1C knows the command and how long this car takes to respond. This S-bend was chosen because it shows the difference well; the bottom right chart covers all 130 s of racing. For the heading right now, 1A and 1C are equal. 0.2 s ahead, about the delay the planner has to cover, the errors are 10.1°, 5.1° and 2.2°. All three were re-run on the final-race recording, which 1C was never fitted on. The reference aligns every LiDAR scan to the map, together with gyro and wheel speed, using past and future data. These errors include about 2° from the particle filter, which the table below leaves out." />
+
+## How the New EKF Predicts
+
+I built the new model offline from race-day logs, one part at a time, and judged every part by how well the whole filter predicted, not by how well the part fit on its own. The filter's eight states are listed [above](#the-states).
+
+**1. Speed.** The motor controller runs its own speed loop, so the car's speed follows the speed command *u*<sub>v</sub> with a lag. I compared a ladder of more than ten speed models, from "speed stays constant" to second-order loops with delays, limits and drag, and picked by a rule fixed in advance: the simplest model within 10% of the best, 60 ms ahead. The winner is a speed loop with an acceleration lag, plus a slowly drifting bias for slope, drag and battery level:
+
+<Formula display tex={String.raw`\dot v = z + b, \qquad \dot z = \frac{\operatorname{clip}\!\big(k_u\,(u_v - v)\big) - z}{\tau_a}, \qquad \dot b = \text{random walk}`} />
+
+with *k*<sub>u</sub> = 5.14 s⁻¹ and *τ*<sub>a</sub> = 87 ms, fitted to the logs.
+
+**2. Yaw, with fitted tire parameters.** The yaw rate comes from the planner's single-track ("bicycle") model with linear tires: the front and rear tires' cornering stiffness, the car's yaw inertia, an 87 ms steering delay and a small steering trim, all refit on the development runs. The values we had fitted on race day were within 3%. Below 1 m/s, where the tire model is not reliable, it switches to a kinematic model.
+
+**3. The residual dynamics network.** A small neural network adds a correction to the two derivatives the physics gets most wrong, the change in speed and the change in yaw rate:
+
+<Formula display tex={String.raw`\dot v = f_v(\mathbf{x}, \mathbf{u}) + \Delta_v, \qquad \dot r = f_r(\mathbf{x}, \mathbf{u}) + \Delta_r, \qquad (\Delta_v, \Delta_r) = \mathrm{NN}(\ldots)`} />
+
+- **Inputs (11):** speed, yaw rate, the commands, the physics model's own prediction, the recent steering and speed-command history, and the battery voltage.
+- **Network:** two hidden layers of 32 with tanh, written in PyTorch. Its last layer starts at zero, so before training it changes nothing, and its output is bounded. It fades out below 0.5 m/s, because it never saw the car standing still.
+- **Training:** through 0.3 s simulations that start from the filter's own estimates, half of them with the last command held, because that is how the live filter will use it. Split by whole runs, three random seeds.
+
+## How I Tested It
+
+- **Data:** race-day recordings on the final-race track, with the planner driving at up to 5.6 m/s. 23 development runs, cut into 724 pieces of 3 s of clean driving (30 minutes; joystick driving, wall hits, launches and gaps in the commands removed). Three more runs, including the final race itself, were **locked away as a test set** and scored once, at the end, after every choice had been made.
+- **One filter for every candidate.** All 12 estimators I compared run in the same filter code, each with its own noise settings found by maximum likelihood, so none of them loses just because it was tuned worse.
+- **"Ahead" means what a live filter can do:** predicted from the filter's own estimate, with the last command held.
+- **Four-fold cross-validation by run** on the development runs gives the same order as the test runs.
+
+## Results
+
+On the three locked test runs:
+
+| Estimator | Speed error, 60 ms ahead | Heading error, 200 ms ahead in corners | Position error, 200 ms ahead | 1 s without wheel speed and gyro: heading / position |
+|---|---|---|---|---|
+| 1A, original noise settings | 80.9 mm/s | 5.06° | 3.67 cm | 49.0° / 152 cm |
+| 1A, noise settings retuned | 39.1 mm/s | 4.94° | 2.70 cm | 48.6° / 155 cm |
+| New EKF, fitted tires, no network | 24.4 mm/s | 1.54° | 1.00 cm | 3.3° / 16 cm |
+| **New EKF, fitted tires and the network (1C)** | 24.6 mm/s | **1.15°** | **0.85 cm** | **2.7° / 11 cm** |
+
+- **The fitted physics does most of the work.** Against the original 1A, the speed error 60 ms ahead falls by more than three times and the corner heading error by 70%. After losing wheel speed and gyro for 1 s, the heading stays within 3.3° instead of drifting 49°.
+- **The network helps heading, not speed.** On top of the physics it cuts the corner heading error by another 25%, on all 23 development runs and with all three seeds, but it changes the speed error 60 ms ahead by +0.1%.
+- **The gain is not just tuning.** 1A's original wheel-speed noise setting was about 10 times the real noise, and correcting it halves 1A's speed error (second row). The new estimator still beats the retuned 1A in every column.
+
+### The Lesson: Score a Learned Model Where It Will Be Used
+
+My first network looked 19% better than the physics in simulation and was 17% *worse* inside the filter. It had been trained on the commands that were really sent, so it learned to anticipate the next command, which a live filter cannot know. Training it from the filter's own estimates, with the last command held, fixed that.
+
+<Figure src="robo-racer/estimator-network-sim-vs-filter.png" alt="Bar charts: the first network improved speed 19 percent in simulation but worsened it 17 percent inside the filter; the redesigned network improves speed about 10 percent and heading about 19 percent both in simulation and inside the filter" caption="What the network changes, 200 ms ahead, in simulation and inside the filter. Left: the first network against the redesigned one. Right: the redesigned network's heading gain holds up inside the filter. Dots are the three random seeds. These numbers cover all driving, not only corners, so they differ from the table above." />
+
+## On the Car
+
+- It runs as a ROS 2 node, `ekf1c`, selected with one line in the configuration. It publishes 50 times a second in the odom frame, at the rear axle: the particle filter's motion model and the assembler's odometry.
+- Offline, the node gives the same estimate as the evaluated filter to within 1e-13 after every one of 215,747 messages, and all 35 race-day runs (174 minutes) replay through it without a failure.
+- Two additions for live use: the speed loop is capped at the car's measured acceleration and braking, because a joystick takeover from 5 m/s otherwise asked the model for 26 m/s² of braking; and the model is integrated in steps of at most 10 ms, because the tire model is stiff just above 1 m/s.
+- If wheel speed and gyro drop out, it keeps predicting from the commands for up to 1 s; if the commands stop, it falls back to "keep turning as before".
+- **Status:** we've tested it on the car and it works for solo laps, but we haven't raced with it yet. We will race with it in our next race.
+- The planner's own delay step still uses a simple kinematic model, so the 200 ms gains reach the steering only once that step uses this model too.
+
+**Limits.** The "truth" in these scores is wheel speed and the integrated gyro, so wheel slip is invisible to every score. The data is from one day, one track and one set of tires.
+
+## Coordinate Frames
+
+| Frame | Where it is | What is given in it |
+|---|---|---|
+| `map` | Fixed to the track; it belongs to the SLAM map (5 cm cells) | The raceline, the walls, the opponents, the car's pose in the state estimate, the planner's rollouts |
+| `odom` | Fixed where the odometry started. Smooth, but it drifts away from `map` | The EKF's output and the raw wheel odometry; each drifts in its own way, so their poses can't be mixed |
+| `base_link` | The center of the rear axle, x forward, y left | Speed, yaw rate, steering angle, drive commands |
+| `laser` | The LiDAR, 0.27 m ahead of the rear axle and 0.11 m above it | LiDAR scans. The particle filter's pose is the pose of this frame |
+| Raceline (*s*, *d*) | *s* is the distance along the raceline, *d* the offset to its left. Not a ROS frame | The planner's tracking cost and the opponents' predicted motion |
+
+<Figure src="robo-racer/coordinate-frames.png" alt="The map, odom, base_link, laser and raceline frames drawn on the real track and on the car, and the node that publishes each transform" caption="The frames at one moment of a race-day run. The odom frame shown is the wheel odometry's: in 4 s and 12.7 m of driving it moved 3.1 m and turned 36° on the map." />
+
+**From a LiDAR scan to the pose the planner uses.** The particle filter gives the LiDAR's pose at the scan time *t*<sub>s</sub>. The assembler moves it to the rear axle and adds the motion the EKF measured since the scan:
+
+<Formula display tex={String.raw`T^{\text{map}}_{\text{base}}(t) = \underbrace{T^{\text{map}}_{\text{laser}}(t_s)}_{\text{particle filter}} \cdot T^{\text{laser}}_{\text{base}} \cdot \underbrace{T^{\text{odom}}_{\text{base}}(t_s)^{-1}\, T^{\text{odom}}_{\text{base}}(t)}_{\text{EKF motion since the scan}}`} />
+
+Only the motion since the last scan comes from `odom`, so its long-term drift cancels out. The driving nodes don't read ROS's transform tree: they use the poses in the messages and the fixed 0.27 m offset, and the transform tree is only for display. An earlier controller that held the LiDAR, rather than the rear axle, on the raceline cut every corner ([control](/projects/robo-racer-control/#checkpoint-2-the-linear-mpc)).
+
+## When Localization Fails
+
+In one race-day run, the car turned into the wall at the end of the long straight at about 5 m/s.
+
+- **Not overspeed:** the speeds matched the raceline.
+- **Evidence:** comparing the estimated heading with the heading integrated from the gyro showed six particle-filter updates in 0.3 s that rotated the pose by 3–18° each, ending more than 80° wrong, which the gyro says is physically impossible. The planner was steering correctly for the car it thought it had. In 24 other passes through the same corner at about 5 m/s, over three runs, the estimated heading stayed within 6° of the gyro's.
+- **Likely cause:** something that isn't on the map blocked the LiDAR. On that pass only 48% of the beams matched the map, against 80–94% on 11 normal passes through the same spot, so the particle filter lost its position.
+- **A second hit followed** in the same run, because control was handed back to the car without setting its pose again.
+- **Decision:** an operating rule, always set the pose again before handing control back, which prevents that second kind of hit. The lasting fix is a filter that rejects pose updates the gyro contradicts ([below](#whats-next)).
+
+<Figure src="robo-racer/localization-failure.png" alt="Left: the estimated heading swings right while the gyro shows the car turning left, until the wall hit. Right: dead reckoning curves toward the inner wall while the estimated path heads for the outer wall" caption="The last two seconds before the hit. The gyro shows the car turning left while the estimate swung right, so the planner steered even further left. Right: the estimated path against dead reckoning from wheel speed and gyro." />
+
+## Earlier in the Season
+
+At the checkpoints the car ran the particle filter alone, on raw wheel odometry. Two fixes from that time carried over:
+
+- **The particle filter wasted five of the Jetson's six CPU cores** on idle math-library threads. Limiting it to one thread raised its update rate from 16.7 to 27.7 per second and halved the checkpoint-2 controller's solve time.
+- **Averaging headings on a circle.** The open-source filter averaged its particles' headings as plain numbers, which points the car the wrong way when the headings straddle ±180°. It now averages them on the circle, and wraps the heading change between updates.
+
+## What's Next
+
+1. **A second EKF that rejects bad LiDAR poses.** It would fuse wheel speed, the gyro and the particle filter's pose in the map frame, with the pose moved to the rear axle, stamped at scan time and given 2–5 times its reported uncertainty.
+   - A *Mahalanobis gate* throws out pose updates that the gyro and wheel speed contradict: the fix for the wall hit above. The filter recovers after about 0.5 s of rejected poses.
+   - Late scans are fused at their own time, from a 1 s history, instead of being predicted forward.
+   - A second IMU, independent of the motor controller, keeps the yaw rate through a USB dropout and lets the filter catch a faulty gyro.
+2. **Give the planner's delay step this model**, so the prediction gains reach the steering.
+3. **Trust the LiDAR differently around the track.** Some sections' walls pin down the car's position better than others, and the model is weakest in corners, so the filter's noise settings could change by region.
+
+<RoboRacerNav current="state-estimation" />
